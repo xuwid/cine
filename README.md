@@ -4,6 +4,9 @@
 materials, lights, camera moves, rigid-body physics and animated humans. cine renders it to PNG frames and an MP4.
 It runs on the CPU in a single 1.4 MB Rust binary with three crates and no GPU, and it works fine on a 2017 dual-core laptop.
 
+[![Video in, performance out: source video (left), cine re-performing it from markerless mocap (right)](docs/mocap.jpg)](docs/mocap.mp4)
+*Left: the source video. Right: cine re-performing it from markerless mocap, with face and finger animation. Click the image to play.*
+
 | | |
 |---|---|
 | ![stove](docs/stove.jpg) | ![bhangra](docs/bhangra.jpg) |

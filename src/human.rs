@@ -26,7 +26,7 @@ pub(crate) struct Bone {
 }
 
 pub struct Human {
-    rest: Vec<V3>,
+    pub(crate) rest: Vec<V3>,
     tri: Vec<[u32; 3]>,
     mat: Vec<u32>,
     infl: Vec<[(u16, f32); 4]>,
@@ -519,7 +519,7 @@ impl Human {
 
     /// Secondary animation layered on any body motion: blinks, eye darts, smile, shouts, fingers.
     /// CINE_EXPR="blink=1,jaw=1,smile=1,point=1,curl=1" forces values (for checking rig axes).
-    fn face_and_hands(&self, t: f32, local: &mut HashMap<usize, Quat>) {
+    pub(crate) fn face_and_hands(&self, t: f32, local: &mut HashMap<usize, Quat>) {
         let force: HashMap<String, f32> = std::env::var("CINE_EXPR")
             .unwrap_or_default()
             .split(',')
@@ -581,14 +581,20 @@ impl Human {
         // hands: relaxed curl; a raised hand points the index finger up (classic bhangra gesture)
         let (_, skin) = self.fk(local);
         let head = |n: &str| self.bone(n).map(|i| skin[i].point(self.bones[i].head)).unwrap_or(V3::ZERO);
-        for s in [".L", ".R"] {
+        let captured = self.motion.as_ref().and_then(|m| m.curl(t));
+        for (hi, s) in [".L", ".R"].into_iter().enumerate() {
             let raised = smooth(0.0, 0.15, head(&format!("wrist{s}")).y - head(&format!("upperarm01{s}")).y);
             let point = get("point", raised);
             let curl = get("curl", 1.0);
             for f in 1..=5 {
                 // flex per joint, degrees: relaxed vs fist
                 let (relaxed, fist) = if f == 1 { (10.0, 25.0) } else { (12.0 + 4.0 * f as f32, 80.0) };
-                let amt = if f == 2 { relaxed * (1.0 - point) } else { relaxed + (fist - relaxed) * point };
+                let amt = match captured {
+                    // video mocap: each finger's measured curl (thumb flexes less)
+                    Some(c) => c[hi * 5 + f - 1] * if f == 1 { 40.0 } else { fist },
+                    None if f == 2 => relaxed * (1.0 - point),
+                    None => relaxed + (fist - relaxed) * point,
+                };
                 for k in 1..=3 {
                     let name = format!("finger{f}-{k}{s}");
                     let Some(bi) = self.bone(&name) else { continue };

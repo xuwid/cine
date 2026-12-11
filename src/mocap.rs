@@ -9,9 +9,12 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 /// Driven bones, 3 rotation-vector params each, then camera (scale, tx, ty).
-const DOF: [&str; 11] = ["root", "spine03", "neck01", "upperarm01.L", "lowerarm01.L", "upperarm01.R", "lowerarm01.R", "upperleg01.L", "lowerleg01.L", "upperleg01.R", "lowerleg01.R"];
+const DOF: [&str; 15] = ["root", "spine03", "neck01", "upperarm01.L", "lowerarm01.L", "upperarm01.R", "lowerarm01.R", "upperleg01.L", "lowerleg01.L", "upperleg01.R", "lowerleg01.R", "wrist.L", "wrist.R", "foot.L", "foot.R"];
 const NP: usize = DOF.len() * 3 + 3;
 // COCO-17 joint -> skeleton point (bone head) or a face point carried by the head bone
+// whole-body extras (COCO-WholeBody index): big toe, heel, and index/middle/pinky knuckles orient feet and hands
+const EXT: [usize; 10] = [17, 19, 20, 22, 96, 100, 108, 117, 121, 129];
+const NJ: usize = 17 + EXT.len();
 const BODY: [(usize, &str); 12] = [(5, "upperarm01.L"), (6, "upperarm01.R"), (7, "lowerarm01.L"), (8, "lowerarm01.R"), (9, "wrist.L"), (10, "wrist.R"), (11, "upperleg01.L"), (12, "upperleg01.R"), (13, "lowerleg01.L"), (14, "lowerleg01.R"), (15, "foot.L"), (16, "foot.R")];
 
 pub struct MFrame {
@@ -22,6 +25,7 @@ pub struct MFrame {
 pub struct Motion {
     pub fps: f32,
     pub frames: Vec<MFrame>,
+    pub curl: Vec<[f32; 10]>, // per frame finger curl 0..1 (L thumb..pinky, R thumb..pinky); empty = not captured
 }
 
 impl Motion {
@@ -31,6 +35,15 @@ impl Motion {
         let (f0, f1) = (&self.frames[i], &self.frames[(i + 1).min(self.frames.len() - 1)]);
         let rots = f0.rots.iter().zip(&f1.rots).map(|(x, y)| (x.0, x.1.slerp(y.1, a))).collect();
         (rots, f0.root.lerp(f1.root, a))
+    }
+    pub fn curl(&self, t: f32) -> Option<[f32; 10]> {
+        if self.curl.is_empty() {
+            return None;
+        }
+        let f = (t * self.fps).clamp(0.0, (self.curl.len() - 1) as f32);
+        let (i, a) = (f.floor() as usize, f.fract());
+        let (c0, c1) = (self.curl[i], self.curl[(i + 1).min(self.curl.len() - 1)]);
+        Some(std::array::from_fn(|k| c0[k] + (c1[k] - c0[k]) * a))
     }
 }
 
@@ -46,6 +59,8 @@ struct Rig {
     face: [V3; 5], // rest nose, l_eye, r_eye, l_ear, r_ear
     elbow_axis: [V3; 2],
     arm_axis: [V3; 2], // upper-arm long axis (rest), for twist limits
+    ext: Vec<(usize, V3)>, // carrying bone, rest point (EXT order)
+    rest_foot_dy: Option<f32>, // toe minus heel height at rest (set once ext exists)
 }
 
 impl Rig {
@@ -62,7 +77,23 @@ impl Rig {
             elbow_axis[k] = d.cross(v3(0.0, 0.0, 1.0)).norm(); // flexion brings the forearm forward
             arm_axis[k] = (head_of(&format!("lowerarm01{s}"))? - head_of(&format!("upperarm01{s}"))?).norm();
         }
+        let floor = h.rest.iter().fold(f32::MAX, |a, p| a.min(p.y));
+        let mut ext = Vec::new();
+        for s in [".L", ".R"] {
+            let a = head_of(&format!("foot{s}"))?;
+            let (t1, t2) = (head_of(&format!("toe1-1{s}"))?, head_of(&format!("toe1-2{s}"))?);
+            ext.push((b(&format!("foot{s}"))?, t2 + (t2 - t1) * 0.8)); // big toe tip
+            ext.push((b(&format!("foot{s}"))?, v3(a.x, floor + 0.02, a.z - 0.045))); // heel
+        }
+        for s in [".L", ".R"] {
+            for f in [2, 3, 5] {
+                ext.push((b(&format!("wrist{s}"))?, head_of(&format!("finger{f}-1{s}"))?));
+            }
+        }
+        let rest_foot_dy = Some(ext[0].1.y - ext[1].1.y);
         Ok(Rig {
+            rest_foot_dy,
+            ext,
             dof: DOF.iter().map(|n| b(n)).collect::<Result<_, _>>()?,
             body: BODY.iter().map(|(j, n)| Ok((*j, b(n)?))).collect::<Result<_, String>>()?,
             head: b("head")?,
@@ -76,10 +107,13 @@ impl Rig {
         self.dof.iter().enumerate().map(|(k, &bi)| (bi, rotvec(v3(p[3 * k], p[3 * k + 1], p[3 * k + 2])))).collect()
     }
 
-    /// 17 joint positions in model space (root at its rest place).
-    fn joints(&self, h: &Human, p: &[f32]) -> [V3; 17] {
+    /// 17 body joints + EXT points in model space (root at its rest place).
+    fn joints(&self, h: &Human, p: &[f32]) -> [V3; NJ] {
         let (_, skin) = h.fk(&self.local(p));
-        let mut j = [V3::ZERO; 17];
+        let mut j = [V3::ZERO; NJ];
+        for (k, (bi, r)) in self.ext.iter().enumerate() {
+            j[17 + k] = skin[*bi].point(*r);
+        }
         for (k, f) in self.face.iter().enumerate() {
             j[k] = skin[self.head].point(*f);
         }
@@ -91,11 +125,13 @@ impl Rig {
 }
 
 struct Obs {
-    kp: Vec<[f32; 3]>, // x, y, conf
-    unit: f32,         // pixels per "residual unit" (5% of torso length)
+    kp: Vec<[f32; 3]>,    // x, y, conf (NJ entries)
+    unit: f32,            // pixels per "residual unit" (5% of torso length)
+    tw: f32,              // temporal-prior weight: low during fast moves so hits stay sharp
+    ik: Vec<(usize, V3, f32)>, // planted feet: (joint, model-space target, weight)
 }
 
-const W_PRIOR: [f32; 11] = [0.0, 0.8, 0.8, 0.12, 0.2, 0.12, 0.2, 0.15, 0.2, 0.15, 0.2];
+const W_PRIOR: [f32; 15] = [0.0, 0.8, 0.8, 0.12, 0.2, 0.12, 0.2, 0.15, 0.2, 0.15, 0.2, 0.35, 0.35, 0.5, 0.5];
 
 fn residuals(rig: &Rig, h: &Human, p: &[f32], prev: Option<&[f32]>, o: &Obs, out: &mut Vec<f32>) {
     out.clear();
@@ -104,7 +140,15 @@ fn residuals(rig: &Rig, h: &Human, p: &[f32], prev: Option<&[f32]>, o: &Obs, out
     for (i, k) in o.kp.iter().enumerate() {
         let c = if k[2] > 0.3 { k[2].sqrt() } else { 0.0 };
         out.push(c * (s * j[i].x + tx - k[0]) / o.unit);
-        out.push(c * (-s * j[i].y + ty - k[1]) / o.unit);
+        // toe/heel heights: a camera looking down puts toes lower in the image than heels even on a flat foot,
+        // which a level camera model reads as pointed toes. Use them for foot turn (x) only; pitch comes from the
+        // level-foot prior below.
+        let cy = if (17..21).contains(&i) { 0.0 } else { c };
+        out.push(cy * (-s * j[i].y + ty - k[1]) / o.unit);
+    }
+    for &(a, t, w) in &o.ik {
+        let d = (j[a] - t) * w;
+        out.extend([d.x, d.y, d.z]);
     }
     for k in 0..DOF.len() {
         for a in 0..3 {
@@ -115,6 +159,17 @@ fn residuals(rig: &Rig, h: &Human, p: &[f32], prev: Option<&[f32]>, o: &Obs, out
     // the cheapest single-view explanation would otherwise be legs scissored front-to-back
     for (a, h, w) in [(15, 11, 2.0), (16, 12, 2.0), (13, 11, 1.0), (14, 12, 1.0)] {
         out.push(w * (j[a].z - j[h].z));
+    }
+    // feet stay level (toe and heel at their rest height difference): foot pitch is depth, which a front
+    // camera can't see, and a foot that just follows a tilted shin looks like tiptoeing
+    if let Some(r) = rig.rest_foot_dy {
+        for (toe, heel) in [(17, 18), (19, 20)] {
+            out.push(15.0 * ((j[toe].y - j[heel].y) - r));
+        }
+    }
+    // wrists and ankles: soft wall past ~70 / ~45 degrees (a lone hand or foot can otherwise flip inside out)
+    for (k, lim) in [(11, 1.2), (12, 1.2), (13, 0.8), (14, 0.8)] {
+        out.push(4.0 * (v3(p[3 * k], p[3 * k + 1], p[3 * k + 2]).len() - lim).max(0.0));
     }
     // spine twist is rare and invisible in 2D: arm placement must not be "explained" by twisting the chest
     out.push(2.5 * p[3 + 1]);
@@ -149,7 +204,7 @@ fn residuals(rig: &Rig, h: &Human, p: &[f32], prev: Option<&[f32]>, o: &Obs, out
     }
     if let Some(q) = prev {
         for i in 0..NP - 3 {
-            out.push(1.2 * (p[i] - q[i]));
+            out.push(o.tw * (p[i] - q[i]));
         }
         out.push(4.0 * (p[NP - 3] - q[NP - 3]) / q[NP - 3].max(1e-3));
         out.push(1.0 * (p[NP - 2] - q[NP - 2]) / o.unit);
@@ -257,7 +312,7 @@ fn fit_frame(rig: &Rig, h: &Human, mut p: Vec<f32>, prev: Option<&[f32]>, o: &Ob
     let j = rig.joints(h, &p);
     let (s, tx, ty) = (p[NP - 3], p[NP - 2], p[NP - 1]);
     let (mut e, mut n) = (0.0f32, 0.0f32);
-    for (i, k) in o.kp.iter().enumerate() {
+    for (i, k) in o.kp.iter().enumerate().take(17) {
         if k[2] > 0.3 {
             e += (s * j[i].x + tx - k[0]).powi(2) + (-s * j[i].y + ty - k[1]).powi(2);
             n += 1.0;
@@ -270,7 +325,7 @@ fn fit_frame(rig: &Rig, h: &Human, mut p: Vec<f32>, prev: Option<&[f32]>, o: &Ob
 /// is "explained" by tilting the limb in depth (5% short -> ~18 degrees). Measure each segment from the
 /// clip (95th percentile of its 2D length relative to the torso: the moments it faces the camera), then
 /// rescale the keypoint chains outward from shoulders/hips so the rig's proportions are matched.
-fn retarget_proportions(mut frames: Vec<Option<Vec<[f32; 3]>>>, rest: &[V3; 17], torso3: f32) -> Vec<Option<Vec<[f32; 3]>>> {
+fn retarget_proportions(mut frames: Vec<Option<Vec<[f32; 3]>>>, rest: &[V3; NJ], torso3: f32) -> Vec<Option<Vec<[f32; 3]>>> {
     const SEGS: [(usize, usize, usize, usize); 4] = [(11, 13, 12, 14), (13, 15, 14, 16), (5, 7, 6, 8), (7, 9, 8, 10)]; // thigh, shin, upper arm, forearm (L, R)
     let d2 = |k: &[[f32; 3]], a: usize, b: usize| ((k[a][0] - k[b][0]).powi(2) + (k[a][1] - k[b][1]).powi(2)).sqrt();
     let mut ratio = [1.0f32; 4];
@@ -356,35 +411,99 @@ pub struct FitReport {
     pub rms_px: f32,
 }
 
+/// Finger curl 0..1 from one hand's 21 whole-body points (straight finger: tip as far from the knuckle as the
+/// chain is long; fist: tip folded back near it). Foreshortening shrinks both, so the ratio survives it.
+fn finger_curl(hand: &[[f32; 3]]) -> [Option<f32>; 5] {
+    std::array::from_fn(|f| {
+        let ids = [1 + 4 * f, 2 + 4 * f, 3 + 4 * f, 4 + 4 * f];
+        if ids.iter().any(|&i| hand[i][2] < 0.35) {
+            return None;
+        }
+        let d = |a: usize, b: usize| ((hand[a][0] - hand[b][0]).powi(2) + (hand[a][1] - hand[b][1]).powi(2)).sqrt();
+        let chain = d(ids[0], ids[1]) + d(ids[1], ids[2]) + d(ids[2], ids[3]);
+        (chain > 1.0).then(|| ((1.0 - d(ids[0], ids[3]) / chain) / 0.6).clamp(0.0, 1.0))
+    })
+}
+
+/// Gaussian smoothing with a per-frame width (frames).
+fn smooth_series<const N: usize>(x: &[[f32; N]], sigma: &[f32]) -> Vec<[f32; N]> {
+    let n = x.len() as i32;
+    (0..n)
+        .map(|i| {
+            let s = sigma[i as usize].max(0.2);
+            let r = (s * 2.5).ceil() as i32;
+            let mut acc = [0.0; N];
+            let mut wsum = 0.0;
+            for d in -r..=r {
+                let k = (i + d).clamp(0, n - 1) as usize;
+                let w = (-(d * d) as f32 / (2.0 * s * s)).exp();
+                for (a, v) in acc.iter_mut().zip(&x[k]) {
+                    *a += w * v;
+                }
+                wsum += w;
+            }
+            acc.map(|v| v / wsum)
+        })
+        .collect()
+}
+
 /// Fit a keypoint file (tools/mocap.py output) to the human. Frames without a person reuse the last pose.
 pub fn fit(h: &Human, path: &str) -> Result<(Motion, FitReport), String> {
     let j: Value = serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?).map_err(|e| format!("{path}: {e}"))?;
     let fps = j["fps"].as_f64().unwrap_or(30.0) as f32;
-    let frames: Vec<Option<Vec<[f32; 3]>>> = j["frames"]
+    let full: Vec<Option<Vec<[f32; 3]>>> = j["frames"]
         .as_array()
         .ok_or("keypoint file has no frames")?
         .iter()
         .map(|f| f.as_array().map(|a| a.iter().map(|k| [0, 1, 2].map(|i| k[i].as_f64().unwrap_or(0.0) as f32)).collect()))
         .collect();
-    if frames.iter().all(|f| f.is_none()) {
+    if full.iter().all(|f| f.is_none()) {
         return Err("no person found in any frame".into());
     }
+    let whole = full.iter().flatten().any(|k| k.len() >= 133);
+    // body 17 + EXT points (confidence 0 when the file has body points only)
+    let pick = |k: &Vec<[f32; 3]>| -> Vec<[f32; 3]> { (0..17).chain(EXT).map(|i| k.get(i).copied().unwrap_or([0.0, 0.0, 0.0])).collect() };
+    let frames: Vec<Option<Vec<[f32; 3]>>> = full.iter().map(|f| f.as_ref().map(pick)).collect();
     let rig = Rig::new(h)?;
     let rest = rig.joints(h, &[0.0; NP]);
     let torso3 = ((rest[5] + rest[6]) * 0.5 - (rest[11] + rest[12]) * 0.5).len();
-    let frames = retarget_proportions(frames, &rest, torso3);
+    // proportion retargeting moves wrists and ankles; hand and foot points ride along with them
+    const ANCHOR: [usize; 10] = [15, 15, 16, 16, 9, 9, 9, 10, 10, 10];
+    let before = frames.clone();
+    let mut frames = retarget_proportions(frames, &rest, torso3);
+    for (f, b) in frames.iter_mut().zip(&before) {
+        if let (Some(k), Some(b)) = (f, b) {
+            for (e, &an) in ANCHOR.iter().enumerate() {
+                for c in 0..2 {
+                    k[17 + e][c] += k[an][c] - b[an][c];
+                }
+            }
+        }
+    }
+    // 2D speed per frame (fastest limb joint, in residual units): drives how much smoothing each moment gets
+    let unit_of = |kp: &Vec<[f32; 3]>| {
+        let mid = |a: usize, b: usize| v3((kp[a][0] + kp[b][0]) * 0.5, (kp[a][1] + kp[b][1]) * 0.5, 0.0);
+        (mid(5, 6) - mid(11, 12)).len().max(10.0) * 0.05
+    };
+    let n = frames.len();
+    let speed: Vec<f32> = (0..n)
+        .map(|i| match (i.checked_sub(1).and_then(|p| frames[p].as_ref()), frames[i].as_ref()) {
+            (Some(a), Some(b)) => (5..17).map(|k| ((a[k][0] - b[k][0]).powi(2) + (a[k][1] - b[k][1]).powi(2)).sqrt()).fold(0.0, f32::max) / unit_of(b),
+            _ => 0.0,
+        })
+        .collect();
 
-    let mut params: Vec<Vec<f32>> = Vec::with_capacity(frames.len());
+    let mut params: Vec<Vec<f32>> = Vec::with_capacity(n);
     let mut prev: Option<Vec<f32>> = None;
     let (mut err_sum, mut tracked) = (0.0, 0);
-    for f in &frames {
+    for (fi, f) in frames.iter().enumerate() {
         let Some(kp) = f else {
             params.push(prev.clone().unwrap_or(vec![0.0; NP]));
             continue;
         };
         let mid = |a: usize, b: usize| v3((kp[a][0] + kp[b][0]) * 0.5, (kp[a][1] + kp[b][1]) * 0.5, 0.0);
         let torso_px = (mid(5, 6) - mid(11, 12)).len().max(10.0);
-        let o = Obs { kp: kp.clone(), unit: torso_px * 0.05 };
+        let o = Obs { kp: kp.clone(), unit: torso_px * 0.05, tw: 1.2 / (1.0 + speed[fi] / 3.0), ik: Vec::new() };
         let init = prev.clone().unwrap_or_else(|| {
             let mut p = vec![0.0; NP];
             let s = torso_px / torso3;
@@ -393,14 +512,14 @@ pub fn fit(h: &Human, path: &str) -> Result<(Motion, FitReport), String> {
             p[NP - 3] = s;
             p[NP - 2] = hip2.x - s * hip3.x;
             p[NP - 1] = hip2.y + s * hip3.y;
-            // first frame: also try facing away; keep whichever fits best
             p
         });
         let iters = if prev.is_none() { 60 } else { 20 };
         let (mut p, mut e) = fit_frame(&rig, h, init.clone(), prev.as_deref(), &o, iters);
         if prev.is_none() {
+            // first frame: also try facing away; keep whichever fits best
             let mut back = init.clone();
-            back[1] = std::f32::consts::PI; // root yaw 180
+            back[1] = std::f32::consts::PI;
             let (pb, eb) = fit_frame(&rig, h, back, None, &o, iters);
             if eb < e {
                 (p, e) = (pb, eb);
@@ -408,7 +527,7 @@ pub fn fit(h: &Human, path: &str) -> Result<(Motion, FitReport), String> {
         }
         if std::env::var_os("CINE_DEBUG").is_some() && tracked % 48 == 0 {
             let deg = |k: usize| format!("({:.0},{:.0},{:.0})", p[3 * k].to_degrees(), p[3 * k + 1].to_degrees(), p[3 * k + 2].to_degrees());
-            eprintln!("  frame {tracked}: err {e:.1}px root {} spine {} upleg L {} R {} knee L {} R {} s {:.0}", deg(0), deg(1), deg(7), deg(9), deg(8), deg(10), p[NP - 3]);
+            eprintln!("  frame {tracked}: err {e:.1}px speed {:.1} root {} spine {} wrist L {} foot L {}", speed[fi], deg(0), deg(1), deg(11), deg(13));
         }
         err_sum += e;
         tracked += 1;
@@ -416,34 +535,25 @@ pub fn fit(h: &Human, path: &str) -> Result<(Motion, FitReport), String> {
         params.push(p);
     }
 
-    // temporal Gaussian smoothing of the joint parameters (sigma = 1 frame)
-    let n = params.len();
-    let smoothed: Vec<Vec<f32>> = (0..n)
-        .map(|i| {
-            let mut acc = vec![0.0; NP];
-            let mut wsum = 0.0;
-            for d in -2i32..=2 {
-                let k = (i as i32 + d).clamp(0, n as i32 - 1) as usize;
-                let w = (-(d * d) as f32 / 2.0).exp();
-                for (a, x) in acc.iter_mut().zip(&params[k]) {
-                    *a += w * x;
-                }
-                wsum += w;
-            }
-            acc.iter().map(|x| x / wsum).collect()
-        })
-        .collect();
+    // speed-adaptive smoothing: held poses get ~1.2 frames of blur, fast hits almost none
+    let sigma: Vec<f32> = speed.iter().map(|v| (1.2 / (1.0 + v / 3.0)).clamp(0.35, 1.2)).collect();
+    let arr: Vec<[f32; NP]> = params.iter().map(|p| std::array::from_fn(|i| p[i])).collect();
+    let mut smoothed: Vec<Vec<f32>> = smooth_series(&arr, &sigma).into_iter().map(|a| a.to_vec()).collect();
 
     // foot locking + jumps: pin the stance ankle in world xz, shift the root instead
-    let mut out = Vec::with_capacity(n);
+    let mut shift_v = Vec::with_capacity(n);
+    let mut jump_v = Vec::with_capacity(n);
     let mut shift = V3::ZERO;
     let mut stance: Option<(usize, V3)> = None; // (ankle joint, locked world xz)
     let lowest_img: Vec<f32> = frames.iter().map(|f| f.as_ref().map(|k| k[15][1].max(k[16][1])).unwrap_or(f32::NAN)).collect();
     let win = (fps * 0.75) as i32;
+    let mut ground_img = vec![f32::NAN; n];
+    let mut ankles = Vec::with_capacity(n);
     for i in 0..n {
         let p = &smoothed[i];
         let jt = rig.joints(h, p);
         let (la, ra) = (jt[15], jt[16]);
+        ankles.push((la, ra));
         let lower = if (la.y - ra.y).abs() < 0.03 { stance.map(|s| s.0).unwrap_or(15) } else if la.y < ra.y { 15 } else { 16 };
         let a = if lower == 15 { la } else { ra };
         let a_xz = v3(a.x, 0.0, a.z);
@@ -459,18 +569,101 @@ pub fn fit(h: &Human, path: &str) -> Result<(Motion, FitReport), String> {
                 ground = ground.max(lowest_img[k]);
             }
         }
+        ground_img[i] = ground;
         let jump = if lowest_img[i].is_finite() { ((ground - lowest_img[i]) / p[NP - 3]).max(0.0) } else { 0.0 };
         let jump = if jump > 0.015 { jump } else { 0.0 }; // ignore tracking noise
         if std::env::var_os("CINE_DEBUG").is_some() && i % 40 == 0 {
             eprintln!("  frame {i}: foot-lock shift ({:.2}, {:.2}) jump {jump:.2}", shift.x, shift.z);
         }
-        out.push(MFrame { rots: rig.local(p).into_iter().collect(), root: v3(shift.x, jump, shift.z) });
+        shift_v.push(shift);
+        jump_v.push(jump);
     }
+
+    // planted feet: a foot near the ground line and barely moving in the image is in contact. Pin it where
+    // the contact began (world xz) and level both planted feet, then re-solve the legs to reach the pins.
+    let mut contact = vec![[false; 2]; n];
+    for i in 0..n {
+        let Some(k) = &frames[i] else { continue };
+        let u = unit_of(k);
+        for (s, a) in [15usize, 16].iter().enumerate() {
+            let v = match i.checked_sub(1).and_then(|p| frames[p].as_ref()) {
+                Some(pk) => ((pk[*a][0] - k[*a][0]).powi(2) + (pk[*a][1] - k[*a][1]).powi(2)).sqrt() / u,
+                None => 0.0,
+            };
+            contact[i][s] = jump_v[i] == 0.0 && ground_img[i] - k[*a][1] < 3.0 * u && v < 0.8;
+        }
+    }
+    let mut ik: Vec<Vec<(usize, V3, f32)>> = vec![Vec::new(); n];
+    for s in 0..2 {
+        let a = 15 + s;
+        let mut i = 0;
+        while i < n {
+            if !contact[i][s] {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < n && contact[i][s] {
+                i += 1;
+            }
+            let end = i; // exclusive
+            if end - start < 3 {
+                continue;
+            }
+            let anc = if s == 0 { ankles[start].0 } else { ankles[start].1 };
+            let lock = v3(anc.x, 0.0, anc.z) + shift_v[start];
+            for k in start..end {
+                let edge = (k - start).min(end - 1 - k) as f32;
+                let w = 40.0 * ((edge + 1.0) / 3.0).min(1.0); // ease in/out so the release doesn't pop
+                let (la, ra) = ankles[k];
+                let y = if contact[k][0] && contact[k][1] { la.y.min(ra.y) } else if s == 0 { la.y } else { ra.y };
+                let t = lock - shift_v[k];
+                ik[k].push((a, v3(t.x, y, t.z), w));
+            }
+        }
+    }
+    let mut pinned = 0;
+    for i in 0..n {
+        let Some(kp) = &frames[i] else { continue };
+        if ik[i].is_empty() {
+            continue;
+        }
+        let o = Obs { kp: kp.clone(), unit: unit_of(kp), tw: 1.5, ik: std::mem::take(&mut ik[i]) };
+        smoothed[i] = fit_frame(&rig, h, smoothed[i].clone(), Some(&smoothed[i]), &o, 8).0;
+        pinned += 1;
+    }
+
+    // finger curl from the hand points, smoothed; unseen fingers hold their last value
+    let mut curl: Vec<[f32; 10]> = Vec::new();
+    if whole {
+        let mut last = [0.3f32; 10];
+        let raw: Vec<[f32; 10]> = full
+            .iter()
+            .map(|f| {
+                if let Some(k) = f.as_ref().filter(|k| k.len() >= 133) {
+                    for (hand, base) in [(0, 91), (1, 112)] {
+                        for (fi, c) in finger_curl(&k[base..base + 21]).into_iter().enumerate() {
+                            if let Some(c) = c {
+                                last[hand * 5 + fi] = c;
+                            }
+                        }
+                    }
+                }
+                last
+            })
+            .collect();
+        curl = smooth_series(&raw, &vec![1.5; n]);
+    }
+    if std::env::var_os("CINE_DEBUG").is_some() {
+        eprintln!("  whole-body points: {whole}; feet pinned in {pinned}/{n} frames");
+    }
+
+    let mut out: Vec<MFrame> = (0..n).map(|i| MFrame { rots: rig.local(&smoothed[i]).into_iter().collect(), root: v3(shift_v[i].x, jump_v[i], shift_v[i].z) }).collect();
     // keep the bone order identical across frames for slerp pairing
     for f in &mut out {
         f.rots.sort_by_key(|x| x.0);
     }
-    Ok((Motion { fps, frames: out }, FitReport { frames: n, tracked, rms_px: err_sum / tracked.max(1) as f32 }))
+    Ok((Motion { fps, frames: out, curl }, FitReport { frames: n, tracked, rms_px: err_sum / tracked.max(1) as f32 }))
 }
 
 /// Ground-truth check: model-space joint error (cm) between two poses after removing global rotation (yaw)

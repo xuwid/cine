@@ -75,6 +75,8 @@ Every human, whether it uses a procedural dance or mocap, gets a secondary-anima
 ```bash
 cine mocap dance.mp4 --out clips/dance.pose.json   # needs Python with: pip install ultralytics opencv-python
 ```
+With `pip install rtmlib onnxruntime` it also tracks toes, heels, face and all fingers (RTMW whole-body, 133 points),
+which adds foot turn, wrist rotation and per-finger curl.
 Then use it in a scene: `"human": {"dance": "mocap:clips/dance.pose.json"}`.
 
 1. **Track:** YOLO pose finds the performer's 17 body keypoints in each frame and follows the same person across frames.
@@ -84,7 +86,8 @@ Then use it in a scene: `"human": {"dance": "mocap:clips/dance.pose.json"}`.
    - knee and elbow hinges that bend one way only
    - twist limits on the limbs and an upright-torso prior
    - the performer's limb proportions, measured from the whole clip, so length mismatches aren't misread as depth
-3. **Clean up:** the result is smoothed, planted feet are locked (the root slides instead of the feet), and jumps are detected
+3. **Clean up:** smoothing adapts to speed (held poses are steadied, fast hits stay sharp), feet are kept level, and
+   planted feet are pinned to the floor by re-solving the legs (IK), so they neither slide nor float. Jumps are detected
    from the ground line.
 
 On a known animation (`cine mocap-check clip.json --truth bhangra`), the joint error is 7–11 cm with the full body in view
@@ -98,6 +101,8 @@ Give a skinned glTF model a `dance` and cine retargets the motion onto its own s
 ```
 Bones are matched by name (Unreal, Mixamo and 3ds Max Biped naming all work). Each limb is aimed where the performer's limb
 points, the character keeps its own bone lengths, root travel is scaled to its leg length, and the feet are planted on the floor.
+Fingers, eyes, eyelids and the jaw are mapped too (so the character blinks and its hands follow the video), and twist bones
+share the forearm and shin turn so the skin doesn't pinch.
 Photo-scanned people such as Renderpeople's free rigged samples on Sketchfab look far more real than a generated human.
 
 ## Use from AI agents (MCP)

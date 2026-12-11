@@ -149,6 +149,49 @@ pub struct Rigged {
     src: Human,
     src_hips_rest: V3,
     scale: f32,
+    twists: Vec<(usize, usize, usize)>, // (twist node, its parent limb node, the limb's end node)
+}
+
+/// Fingers, eyes, eyelids and jaw: target node -> source MakeHuman bone name.
+fn detail_roles(rig: &GltfRig) -> Vec<(usize, String)> {
+    let used: std::collections::HashSet<usize> = rig.binds.iter().map(|b| b.0).collect();
+    let mut out = Vec::new();
+    for (i, name) in rig.names.iter().enumerate() {
+        if !used.contains(&i) {
+            continue;
+        }
+        let (side, base) = side_base(name);
+        let sfx = match side {
+            'L' => ".L",
+            'R' => ".R",
+            _ => "",
+        };
+        let low = name.rsplit(':').next().unwrap_or(name).to_lowercase();
+        let finger = [("thumb", 1), ("index", 2), ("middle", 3), ("ring", 4), ("pinky", 5), ("little", 5)].iter().find_map(|(w, f)| low.find(w).map(|p| (*f, p + w.len())));
+        if let (Some((f, at)), false) = (finger, sfx.is_empty()) {
+            // segment = first number after the finger word: index_01_l, LeftHandIndex1
+            let digits: String = low[at..].chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(seg @ 1..=3) = digits.parse::<u32>() {
+                out.push((i, format!("finger{f}-{seg}{sfx}")));
+            }
+            continue;
+        }
+        let b = base.trim_end_matches(|c: char| c.is_ascii_digit());
+        match (b, sfx) {
+            ("eye", s) if !s.is_empty() => out.push((i, format!("eye{s}"))),
+            ("eyelid" | "uppereyelid" | "eyelidupper", s) if !s.is_empty() => out.push((i, format!("orbicularis03{s}"))),
+            ("jaw", "") => out.push((i, "jaw".into())),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The part of rotation q that turns about axis a.
+fn twist(q: Quat, a: V3) -> Quat {
+    let t = Quat { w: q.w, v: a * q.v.dot(a) };
+    let n = (t.w * t.w + t.v.dot(t.v)).sqrt();
+    if n < 1e-6 { Quat::ID } else { t.norm() }
 }
 
 impl Rigged {
@@ -167,7 +210,21 @@ impl Rigged {
             map.insert(ti, (sbi, sci, tc));
             report.push(format!("{role}={}", rig.names[ti]));
         }
-        eprintln!("  rig: {} bones mapped: {}", map.len(), report.join(", "));
+        let detail = detail_roles(&rig);
+        for (ti, sb) in &detail {
+            if let (Some(sbi), false) = (src.bone(sb), map.contains_key(ti)) {
+                map.insert(*ti, (sbi, None, None));
+            }
+        }
+        // twist bones share the turn between a limb and its end (forearm/hand, shin/foot) so the skin doesn't pinch
+        let twists: Vec<(usize, usize, usize)> = (0..rig.names.len())
+            .filter(|&i| rig.names[i].to_lowercase().contains("twist") && !map.contains_key(&i))
+            .filter_map(|i| {
+                let p = rig.parent[i]?;
+                map.get(&p).and_then(|m| m.2).map(|end| (i, p, end))
+            })
+            .collect();
+        eprintln!("  rig: {} bones mapped ({} fingers/face, {} twist): {}", map.len(), detail.len(), twists.len(), report.join(", "));
         // parents before children
         let mut order: Vec<usize> = Vec::new();
         let mut seen = vec![false; rig.names.len()];
@@ -194,7 +251,7 @@ impl Rigged {
             _ => src_leg,
         };
         let src_hips_rest = sp("root");
-        Ok(Rigged { mesh, rig, order, map, hips, src, src_hips_rest, scale: tgt_leg / src_leg })
+        Ok(Rigged { mesh, rig, order, map, hips, src, src_hips_rest, scale: tgt_leg / src_leg, twists })
     }
 }
 
@@ -204,6 +261,8 @@ impl Pose for Rigged {
             Some(m) => m.sample(t),
             None => (if self.src.dance == "bhangra" { self.src.bhangra(t) } else { HashMap::new() }, V3::ZERO),
         };
+        let mut local = local;
+        self.src.face_and_hands(t, &mut local); // blinks, eye darts, jaw, captured finger curl
         let (gr, skin) = self.src.fk(&local);
         let sp = |i: usize| skin[i].point(self.src.bones[i].head);
         let rig = &self.rig;
@@ -227,7 +286,28 @@ impl Pose for Rigged {
                 }
             };
         }
+        // ponytail: twist bones are treated as leaves (none of the rigs tried have children under them)
+        let delta = |n: usize, w: &[Xf]| mat_quat(&w[n]).0 * mat_quat(&rig.world[n]).0.conj();
+        for &(i, p, end) in &self.twists {
+            let e = delta(end, &w) * delta(p, &w).conj();
+            let axis = (pos(&w[end]) - pos(&w[p])).norm();
+            let half = Quat::ID.slerp(twist(e, axis), 0.5);
+            let (r0, s0) = mat_quat(&rig.world[i]);
+            w[i] = Xf::trs(pos(&w[i]), half * delta(p, &w) * r0, V3::splat(s0));
+        }
         if std::env::var_os("CINE_DEBUG").is_some() {
+            for (side, ball, toe) in [("L", "ball_l", "toe1-1.L"), ("R", "ball_r", "toe1-1.R")] {
+                let bi = rig.names.iter().position(|n| n.starts_with(ball));
+                let fi = bi.and_then(|b| rig.parent[b]);
+                if let (Some(b), Some(f)) = (bi, fi) {
+                    let d = (pos(&w[b]) - pos(&w[f])).norm();
+                    let d0 = (pos(&rig.world[b]) - pos(&rig.world[f])).norm();
+                    let (sf, st) = (self.src.bone(&format!("foot.{side}")).unwrap(), self.src.bone(toe).unwrap());
+                    let sd = (sp(st) - sp(sf)).norm();
+                    let sd0 = (self.src.bones[st].head - self.src.bones[sf].head).norm();
+                    eprintln!("  t={t:.2} foot {side}: target dir y {:.2} (rest {:.2})  source dir y {:.2} (rest {:.2})", d.y, d0.y, sd.y, sd0.y);
+                }
+            }
             for (role, sb) in [("foot.L", "foot.L"), ("foot.R", "foot.R"), ("calf.L", "lowerleg01.L"), ("thigh.L", "upperleg01.L")] {
                 let ti = self.map.iter().find(|(_, v)| Some(v.0) == self.src.bone(sb)).map(|x| *x.0);
                 let si = self.src.bone(sb).unwrap();

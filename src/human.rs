@@ -499,6 +499,8 @@ impl Human {
             Some(m) => m.sample(t),
             None => (if self.dance == "bhangra" { self.bhangra(t) } else { HashMap::new() }, v3(0.0, self.hop(t), 0.0)),
         };
+        let mut local = local;
+        self.face_and_hands(t, &mut local);
         let (_, skin) = self.fk(&local);
         let mut pos: Vec<V3> = self
             .rest
@@ -513,6 +515,111 @@ impl Human {
         pos.iter_mut().for_each(|p| *p = *p + shift);
         let nrm = vertex_normals(&pos, &self.tri);
         Mesh { uv: vec![[0.0, 0.0]; pos.len()], pos, nrm, tri: self.tri.clone(), mat: self.mat.clone(), tan: Vec::new() }
+    }
+
+    /// Secondary animation layered on any body motion: blinks, eye darts, smile, shouts, fingers.
+    /// CINE_EXPR="blink=1,jaw=1,smile=1,point=1,curl=1" forces values (for checking rig axes).
+    fn face_and_hands(&self, t: f32, local: &mut HashMap<usize, Quat>) {
+        let force: HashMap<String, f32> = std::env::var("CINE_EXPR")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), v.parse().unwrap_or(0.0))))
+            .collect();
+        let hash = |i: i32, salt: u32| {
+            let mut x = (i as u32).wrapping_mul(0x9E37_79B9) ^ salt.wrapping_mul(0x85EB_CA6B);
+            x ^= x >> 15;
+            x = x.wrapping_mul(0x2C1B_3C6D);
+            x ^= x >> 12;
+            (x & 0xFFFF) as f32 / 65535.0
+        };
+        // piecewise events on an irregular grid: returns (segment index, phase seconds into it)
+        let segment = |t: f32, min: f32, max: f32, salt: u32| {
+            let (mut i, mut s) = (0i32, 0.0f32);
+            loop {
+                let d = min + (max - min) * hash(i, salt);
+                if s + d > t {
+                    return (i, t - s, d);
+                }
+                s += d;
+                i += 1;
+            }
+        };
+        let get = |k: &str, v: f32| force.get(k).copied().unwrap_or(v);
+        let rot = |axis: V3, deg: f32| Quat::axis_angle(axis, deg.to_radians());
+        let mut add = |m: &mut HashMap<usize, Quat>, name: &str, q: Quat| {
+            if let Some(i) = self.bone(name) {
+                let e = m.entry(i).or_insert(Quat::ID);
+                *e = *e * q;
+            }
+        };
+        // blink every 2-5 s, 160 ms close-open
+        let (_, ph, _) = segment(t, 2.0, 5.0, 1);
+        let blink = get("blink", if ph < 0.16 { (ph / 0.16 * std::f32::consts::PI).sin() } else { 0.0 });
+        // eye darts (saccades): hold a gaze 0.4-1.8 s, snap to the next in ~60 ms
+        let (si, ph, _) = segment(t, 0.4, 1.8, 2);
+        let gaze = |i: i32| v3((hash(i, 3) - 0.5) * 14.0, (hash(i, 4) - 0.5) * 7.0, 0.0);
+        let g = gaze(si - 1).lerp(gaze(si), smooth(0.0, 0.06, ph));
+        // shouts ("hoy!"): jaw opens for ~0.5 s every few seconds; a smile otherwise
+        let (_, ph, _) = segment(t, 2.0, 4.0, 5);
+        let shout = get("jaw", if ph < 0.5 { (ph / 0.5 * std::f32::consts::PI).sin().powf(0.7) } else { 0.0 });
+        let smile = get("smile", 0.6);
+        for s in [".L", ".R"] {
+            let sg = if s == ".L" { 1.0 } else { -1.0 };
+            add(local, &format!("eye{s}"), rot(v3(0.0, 1.0, 0.0), g.x) * rot(v3(1.0, 0.0, 0.0), -g.y));
+            add(local, &format!("orbicularis03{s}"), rot(v3(1.0, 0.0, 0.0), LID * blink));
+            add(local, &format!("orbicularis04{s}"), rot(v3(1.0, 0.0, 0.0), -LID * 0.25 * blink));
+            // smile: cheeks rise (risorius03), lip corners (oris03 upper, oris07 lower) swing up and back
+            // from their unweighted parents (rotating the weighted bones barely moves verts sitting at the pivot)
+            add(local, &format!("risorius03{s}"), rot(v3(0.0, 0.0, 1.0), sg * 18.0 * smile));
+            for b in ["oris04", "oris06"] {
+                add(local, &format!("{b}{s}"), rot(v3(0.0, 0.0, 1.0), sg * SMILE * smile) * rot(v3(0.0, 1.0, 0.0), sg * SMILE * 0.6 * smile));
+            }
+            add(local, &format!("levator06{s}"), rot(v3(1.0, 0.0, 0.0), -6.0 * smile));
+        }
+        add(local, "jaw", rot(v3(1.0, 0.0, 0.0), JAW * (0.08 + shout)));
+
+        // hands: relaxed curl; a raised hand points the index finger up (classic bhangra gesture)
+        let (_, skin) = self.fk(local);
+        let head = |n: &str| self.bone(n).map(|i| skin[i].point(self.bones[i].head)).unwrap_or(V3::ZERO);
+        for s in [".L", ".R"] {
+            let raised = smooth(0.0, 0.15, head(&format!("wrist{s}")).y - head(&format!("upperarm01{s}")).y);
+            let point = get("point", raised);
+            let curl = get("curl", 1.0);
+            for f in 1..=5 {
+                // flex per joint, degrees: relaxed vs fist
+                let (relaxed, fist) = if f == 1 { (10.0, 25.0) } else { (12.0 + 4.0 * f as f32, 80.0) };
+                let amt = if f == 2 { relaxed * (1.0 - point) } else { relaxed + (fist - relaxed) * point };
+                for k in 1..=3 {
+                    let name = format!("finger{f}-{k}{s}");
+                    let Some(bi) = self.bone(&name) else { continue };
+                    let ax = self.curl_axis(bi, s);
+                    add(local, &name, Quat::axis_angle(ax, (amt * curl * if k == 1 { 0.8 } else { 1.0 }).to_radians()));
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn finger_reach(&self, t: f32) -> Vec<(String, f32)> {
+        let mut local = HashMap::new();
+        self.face_and_hands(t, &mut local);
+        let (_, skin) = self.fk(&local);
+        let at = |n: &str| self.bone(n).map(|i| skin[i].point(self.bones[i].head)).unwrap();
+        (1..=5).map(|f| (format!("finger{f}"), (at(&format!("finger{f}-3.L")) - at("wrist.L")).len())).collect()
+    }
+
+    /// Flexion axis of a finger bone in rest space: perpendicular to the finger and the palm normal.
+    fn curl_axis(&self, bi: usize, side: &str) -> V3 {
+        let b = &self.bones[bi];
+        let child = self.bones.iter().find(|c| c.parent == Some(bi)).map(|c| c.head);
+        let dir = match child {
+            Some(c) => c - b.head,
+            None => b.head - self.bones[b.parent.unwrap()].head,
+        }
+        .norm();
+        let across = self.bone(&format!("metacarpal4{side}")).zip(self.bone(&format!("metacarpal1{side}"))).map(|(a, c)| self.bones[a].head - self.bones[c].head).unwrap_or(v3(0.0, 0.0, 1.0));
+        let palm = dir.cross(across).norm();
+        palm.cross(dir).norm() * CURL_SIGN
     }
 
     fn hop(&self, t: f32) -> f32 {
@@ -577,6 +684,11 @@ impl Human {
     }
 }
 
+// rig axis signs/scales for the face and fingers (degrees at full strength)
+const LID: f32 = 30.0;
+const SMILE: f32 = 15.0;
+const JAW: f32 = 14.0;
+const CURL_SIGN: f32 = 1.0;
 const BEAT: f32 = 2.0; // beats per second (~120 bpm dhol)
 
 pub fn vertex_normals(pos: &[V3], tri: &[[u32; 3]]) -> Vec<V3> {
@@ -594,6 +706,20 @@ pub fn vertex_normals(pos: &[V3], tri: &[[u32; 3]]) -> Vec<V3> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn index_points_when_raised() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes/assets/makehuman");
+        if !dir.exists() {
+            return;
+        }
+        let h = Human::build(&dir, [0.3, 0.3, 0.4], 1.75, "", &[]).unwrap();
+        std::env::set_var("CINE_EXPR", "curl=1,point=1");
+        let r = h.finger_reach(0.0);
+        std::env::remove_var("CINE_EXPR");
+        eprintln!("{r:?}");
+        assert!(r[1].1 > r[2].1 * 1.2, "index should reach further than the curled middle finger: {r:?}");
+    }
+
     #[test]
     fn builds_and_poses() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes/assets/makehuman");

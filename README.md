@@ -53,6 +53,14 @@ cine mcp                                  # MCP server for AI agents (stdio)
 ```
 See `scenes/import_showcase.json` for a full example.
 
+## Face and hand animation
+Every human, whether it uses a procedural dance or mocap, gets a secondary-animation layer driven by the MakeHuman face and finger bones:
+- **Eyes:** blinks every 2–5 s, and eye darts that hold a gaze and then snap to the next one.
+- **Mouth:** a resting smile that lifts the cheeks and the lip corners, plus "hoy!" shouts where the jaw opens.
+- **Fingers:** a relaxed curl. When a wrist rises above the shoulder, the hand changes to the bhangra index-finger point.
+
+`CINE_EXPR="blink=1,jaw=1,smile=1,point=1,curl=1"` forces any of these, which helps when checking a rig or framing a close-up.
+
 ## Motion capture from video
 ```bash
 cine mocap dance.mp4 --out clips/dance.pose.json   # needs Python with: pip install ultralytics opencv-python

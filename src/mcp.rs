@@ -9,7 +9,8 @@ const SCENE_GUIDE: &str = r#"cine scene = one JSON file. Units: metres, Y up, de
 {
  "assets": "assets",                                   // cache dir for downloads (relative to the scene file)
  "output": {"width":960,"height":540,"fps":24,"start":0,"end":95,"spp":48,"exposure":0,"letterbox":2.39,
-            "bloom":0.04,"vignette":0.3,"grain":0.015,"fog":0.03,"denoise":true},
+            "bloom":0.04,"vignette":0.3,"grain":0.015,"fog":0.03,"denoise":true,
+            "volume":{"density":0.05,"anisotropy":0.6,"steps":8,"distance":16}},   // god rays: sunlight scattering in haze
  "world": {"hdri":"polyhaven:<id>","strength":1,"rotation":0,"sun":{"elevation":20,"azimuth":200,"intensity":5,"color":[1,0.85,0.7]}},
  "lights": [{"position":[0,1,0],"radius":0.05,"color":[1,0.6,0.3],"power":40}],
  "materials": {"name": {"base_color":[..],"metallic":0,"roughness":0.5,"texture":"polyhaven:<texture id>","scale":1,

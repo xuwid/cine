@@ -144,11 +144,14 @@ const MOCAP_PY: &str = include_str!("../tools/mocap.py");
 /// Run the keypoint extractor (Python + Ultralytics YOLO pose) on a video. Returns the JSON path.
 pub fn cmd_mocap(video: &str, args: &[String]) -> Result<String, String> {
     let out = arg_val(args, "--out").map(String::from).unwrap_or_else(|| format!("{}.pose.json", Path::new(video).with_extension("").display()));
-    let script = std::env::temp_dir().join("cine_mocap.py");
+    // own directory, so nothing else can shadow a module next to the script (user site-packages stay visible)
+    let dir = std::env::temp_dir().join(format!("cine_mocap_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let script = dir.join("cine_mocap.py");
     std::fs::write(&script, MOCAP_PY).map_err(|e| e.to_string())?;
     let py = arg_val(args, "--python").map(String::from).or_else(|| std::env::var("CINE_PYTHON").ok()).unwrap_or("python3".into());
     let mut cmd = Command::new(&py);
-    cmd.arg("-I").arg(&script).arg(video).arg(&out);
+    cmd.arg(&script).arg(video).arg(&out);
     if let Some(m) = arg_val(args, "--model") {
         cmd.args(["--model", m]);
     }

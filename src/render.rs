@@ -349,7 +349,28 @@ impl<'a> Ctx<'a> {
         let mut last_pdf = 0.0f32;
         let mut travel = 0.0f32; // distance along the primary path (through glass)
         for depth in 0..=out.max_bounces {
-            let Some(hit) = self.trace(o, d, f32::MAX, k, false) else {
+            let first = self.trace(o, d, f32::MAX, k, false);
+            if depth == 0 {
+                if let (Some(vol), Some(sun)) = (out.volume, &self.sc.sun) {
+                    // single scattering of sunlight in a homogeneous medium along the camera ray (god rays):
+                    // jittered march, one shadow ray per step; the surface behind is dimmed by transmittance
+                    let (sigma, g, steps, dmax) = vol;
+                    let seg = first.as_ref().map(|h| h.1.t).unwrap_or(dmax).min(dmax);
+                    let dt = seg / steps as f32;
+                    let ct = d.dot(sun.dir);
+                    let phase = (1.0 - g * g) / (4.0 * PI * (1.0 + g * g - 2.0 * g * ct).max(1e-4).powf(1.5));
+                    let jit = rng.f();
+                    for i in 0..steps {
+                        let t = (i as f32 + jit) * dt;
+                        let vis = self.transmit(o + d * t, sun.dir, f32::MAX, k);
+                        l += sun.irradiance * vis * (sigma * phase * (-sigma * t).exp() * dt);
+                    }
+                    if first.is_some() {
+                        beta = beta * (-sigma * seg).exp(); // the sky stays clear: the medium is local to the set
+                    }
+                }
+            }
+            let Some(hit) = first else {
                 let env = self.sc.env.eval(d);
                 let sun = self.sun_hit(d);
                 let add = if delta {

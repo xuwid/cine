@@ -56,6 +56,8 @@ pub struct Output {
     pub spp: u32,
     pub max_bounces: u32,
     pub clamp: f32,
+    /// volumetric sun light (god rays): (density per metre, HG anisotropy, march steps, max distance)
+    pub volume: Option<(f32, f32, u32, f32)>,
     pub exposure: f32,
     pub letterbox: f32,
     pub denoise: bool,
@@ -223,6 +225,10 @@ pub fn load(path: &str) -> Result<Scene, String> {
         spp: f(&o["spp"], 64.0) as u32,
         max_bounces: f(&o["max_bounces"], 6.0) as u32,
         clamp: f(&o["clamp"], 20.0),
+        volume: o["volume"].as_object().map(|_| {
+            let v = &o["volume"];
+            (f(&v["density"], 0.03), f(&v["anisotropy"], 0.6), f(&v["steps"], 8.0) as u32, f(&v["distance"], 40.0))
+        }),
         exposure: f(&o["exposure"], 0.0),
         letterbox: f(&o["letterbox"], 0.0),
         denoise: o["denoise"].as_bool().unwrap_or(true),

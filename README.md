@@ -56,6 +56,12 @@ cine mcp                                  # MCP server for AI agents (stdio)
 ```
 See `scenes/import_showcase.json` for a full example.
 
+## Volumetric light (god rays)
+`"output": {"volume": {"density": 0.05, "anisotropy": 0.6, "steps": 8, "distance": 16}}` fills the set with haze that
+scatters sunlight. It uses single scattering with a Henyey–Greenstein phase function: each camera ray is marched in
+jittered steps, with one shadow ray toward the sun per step. Light through windows and gaps in foliage then forms visible
+shafts. Each step costs one shadow ray per sample, so 8 steps add roughly 30% to render time.
+
 ## Face and hand animation
 Every human, whether it uses a procedural dance or mocap, gets a secondary-animation layer driven by the MakeHuman face and finger bones:
 - **Eyes:** blinks every 2–5 s, and eye darts that hold a gaze and then snap to the next one.

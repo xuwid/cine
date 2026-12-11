@@ -4,8 +4,9 @@
 materials, lights, camera moves, rigid-body physics and animated humans. cine renders it to PNG frames and an MP4.
 It runs on the CPU in a single 1.4 MB Rust binary with three crates and no GPU, and it works fine on a 2017 dual-core laptop.
 
-[![Video in, performance out: source video (left), cine re-performing it from markerless mocap (right)](docs/mocap.jpg)](docs/mocap.mp4)
-*Left: the source video. Right: cine re-performing it from markerless mocap, with face and finger animation. Click the image to play.*
+[![Video in, performance out: a real dancer (left) and a photo-scanned character re-performing it in cine (right)](docs/eric.jpg)](docs/eric.mp4)
+*Left: a stock video of a real dancer. Right: cine's markerless mocap retargeted onto a photo-scanned rigged character
+(Eric by Renderpeople, CC-BY 4.0), path-traced with volumetric light. No AI video generation. Click the image to play.*
 
 | | |
 |---|---|

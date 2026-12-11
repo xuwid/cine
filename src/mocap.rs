@@ -167,6 +167,13 @@ fn residuals(rig: &Rig, h: &Human, p: &[f32], prev: Option<&[f32]>, o: &Obs, out
             out.push(15.0 * ((j[toe].y - j[heel].y) - r));
         }
     }
+    // hands stay in front of the body: in a front view a fist 20 cm before the belly and one 20 cm behind the
+    // hip land on the same pixels, and dancers rarely reach behind themselves
+    let fwd = (j[5] - j[6]).cross(v3(0.0, 1.0, 0.0)).norm();
+    let chest = (j[5] + j[6] + j[11] + j[12]) * 0.25;
+    for w in [9, 10, 7, 8] {
+        out.push(12.0 * (-0.03 - (j[w] - chest).dot(fwd)).max(0.0));
+    }
     // wrists and ankles: soft wall past ~70 / ~45 degrees (a lone hand or foot can otherwise flip inside out)
     for (k, lim) in [(11, 1.2), (12, 1.2), (13, 0.8), (14, 0.8)] {
         out.push(4.0 * (v3(p[3 * k], p[3 * k + 1], p[3 * k + 2]).len() - lim).max(0.0));

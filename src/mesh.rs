@@ -81,6 +81,13 @@ impl Mesh {
             .collect();
     }
     /// Recompute smooth vertex normals when a file has none.
+    /// Recompute normals and tangents after the vertices moved (skinning).
+    pub fn refresh_frame(&mut self) {
+        self.nrm.clear();
+        self.tan.clear();
+        self.fill_normals();
+        self.fill_tangents();
+    }
     fn fill_normals(&mut self) {
         if self.nrm.len() == self.pos.len() {
             return;
@@ -163,6 +170,22 @@ fn read_uri(uri: &str, dir: &Path) -> Result<Vec<u8>, String> {
 }
 
 pub fn load_gltf(path: &str, only_nodes: &[String]) -> Result<(Mesh, Vec<GlbMat>), String> {
+    load_gltf_rig(path, only_nodes).map(|(m, mats, _)| (m, mats))
+}
+
+/// Skeleton + skin of a glTF file, in the vertex order of the mesh `load_gltf_rig` returns.
+/// Every vertex is bound: skinned primitives via JOINTS_0/WEIGHTS_0 and the skin's inverse bind matrices,
+/// unskinned meshes rigidly to their own node (eyes, hats, props parented to a bone).
+pub struct GltfRig {
+    pub names: Vec<String>,
+    pub parent: Vec<Option<usize>>,
+    pub local: Vec<Xf>,      // rest local transform per node
+    pub world: Vec<Xf>,      // rest world transform per node
+    pub binds: Vec<(usize, Xf)>, // (node, bind matrix: mesh space -> node space)
+    pub vert: Vec<[(u32, f32); 4]>, // per vertex: (bind index, weight)
+}
+
+pub fn load_gltf_rig(path: &str, only_nodes: &[String]) -> Result<(Mesh, Vec<GlbMat>, Option<GltfRig>), String> {
     let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let dir = Path::new(path).parent().unwrap_or(Path::new(".")).to_path_buf();
     let u32at = |o: usize| u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]) as usize;
@@ -251,6 +274,7 @@ pub fn load_gltf(path: &str, only_nodes: &[String]) -> Result<(Mesh, Vec<GlbMat>
             "VEC2" => 2,
             "VEC3" => 3,
             "VEC4" => 4,
+            "MAT4" => 16,
             t => return Err(format!("accessor type {t} unsupported")),
         };
         let ct = a["componentType"].as_u64().unwrap_or(5126);
@@ -284,9 +308,11 @@ pub fn load_gltf(path: &str, only_nodes: &[String]) -> Result<(Mesh, Vec<GlbMat>
 
     // Build each glTF mesh once.
     let mut gmeshes: Vec<Mesh> = Vec::new();
+    let mut gskin: Vec<Vec<[(u32, f32); 4]>> = Vec::new(); // per mesh vertex: (joint index within the skin, weight)
     let ident: Vec<u32> = (0..mats.len() as u32).collect();
     for m in json["meshes"].as_array().cloned().unwrap_or_default() {
         let mut mesh = Mesh::default();
+        let mut jw: Vec<[(u32, f32); 4]> = Vec::new();
         for p in m["primitives"].as_array().cloned().unwrap_or_default() {
             if p["mode"].as_u64().unwrap_or(4) != 4 {
                 continue;
@@ -314,9 +340,21 @@ pub fn load_gltf(path: &str, only_nodes: &[String]) -> Result<(Mesh, Vec<GlbMat>
             prim.mat = vec![slot; prim.tri.len()];
             prim.fill_normals();
             prim.fill_tangents();
+            match (at["JOINTS_0"].as_u64(), at["WEIGHTS_0"].as_u64()) {
+                (Some(j), Some(w)) => {
+                    let (jj, _) = accessor(j as usize)?;
+                    let (ww, _) = accessor(w as usize)?;
+                    for (jc, wc) in jj.chunks(4).zip(ww.chunks(4)) {
+                        let sum: f32 = wc.iter().sum::<f32>().max(1e-6);
+                        jw.push([0, 1, 2, 3].map(|k| (jc[k] as u32, wc[k] / sum)));
+                    }
+                }
+                _ => jw.extend(std::iter::repeat([(u32::MAX, 1.0), (0, 0.0), (0, 0.0), (0, 0.0)]).take(prim.pos.len())),
+            }
             mesh.append(&prim, &Xf::ID, &ident);
         }
         gmeshes.push(mesh);
+        gskin.push(jw);
     }
 
     // Walk the node graph, baking world transforms.
@@ -327,6 +365,18 @@ pub fn load_gltf(path: &str, only_nodes: &[String]) -> Result<(Mesh, Vec<GlbMat>
         .map(|a| a.iter().filter_map(|x| x.as_u64().map(|x| x as usize)).collect())
         .unwrap_or_else(|| (0..nodes.len()).collect());
     let mut out = Mesh::default();
+    let nn = nodes.len();
+    let mut rig = GltfRig { names: Vec::new(), parent: vec![None; nn], local: vec![Xf::ID; nn], world: vec![Xf::ID; nn], binds: Vec::new(), vert: Vec::new() };
+    rig.names = nodes.iter().enumerate().map(|(i, n)| n["name"].as_str().map(String::from).unwrap_or(format!("node{i}"))).collect();
+    for (i, n) in nodes.iter().enumerate() {
+        for c in n["children"].as_array().cloned().unwrap_or_default() {
+            if let Some(c) = c.as_u64() {
+                rig.parent[c as usize] = Some(i);
+            }
+        }
+    }
+    let mut skinned = false;
+    let mut pending: Vec<(usize, usize, usize)> = Vec::new(); // (mesh, skin, first output vertex): resolved after all worlds are known
     let mut stack: Vec<(usize, Xf, bool)> = roots.iter().map(|r| (*r, Xf::ID, only_nodes.is_empty())).collect();
     while let Some((ni, parent, included)) = stack.pop() {
         let n = &nodes[ni];
@@ -339,11 +389,30 @@ pub fn load_gltf(path: &str, only_nodes: &[String]) -> Result<(Mesh, Vec<GlbMat>
             Xf::trs(V3::from_slice(&t), Quat { w: r[3], v: v3(r[0], r[1], r[2]) }, V3::from_slice(&s))
         };
         let world = parent.mul(&local);
+        rig.local[ni] = local;
+        rig.world[ni] = world;
         let name = n["name"].as_str().unwrap_or("");
         let inc = included || only_nodes.iter().any(|o| o == name);
         if inc {
             if let Some(mi) = n["mesh"].as_u64() {
-                out.append(&gmeshes[mi as usize], &world, &ident);
+                let mi = mi as usize;
+                let first = out.pos.len();
+                rig.vert.resize(first, [(0, 0.0); 4]);
+                match n["skin"].as_u64() {
+                    // skinned: vertices stay in bind space (the node's own transform is ignored, per the glTF spec)
+                    Some(si) => {
+                        out.append(&gmeshes[mi], &Xf::ID, &ident);
+                        pending.push((mi, si as usize, first));
+                        rig.vert.resize(first + gmeshes[mi].pos.len(), [(0, 0.0); 4]);
+                        skinned = true;
+                    }
+                    None => {
+                        out.append(&gmeshes[mi], &world, &ident);
+                        let b = rig.binds.len() as u32;
+                        rig.binds.push((ni, world.inverse()));
+                        rig.vert.extend(std::iter::repeat([(b, 1.0), (b, 0.0), (b, 0.0), (b, 0.0)]).take(gmeshes[mi].pos.len()));
+                    }
+                }
             }
         }
         for c in n["children"].as_array().cloned().unwrap_or_default() {
@@ -353,7 +422,25 @@ pub fn load_gltf(path: &str, only_nodes: &[String]) -> Result<(Mesh, Vec<GlbMat>
     if out.tri.is_empty() {
         return Err(format!("{path}: no triangles (node filter {only_nodes:?})"));
     }
-    Ok((out, mats))
+    if !skinned {
+        return Ok((out, mats, None));
+    }
+    // resolve skins: one bind entry per joint, vertices pointing at them
+    rig.vert.resize(out.pos.len(), [(0, 0.0); 4]);
+    for (mi, si, first) in pending {
+        let skin = &json["skins"][si];
+        let joints: Vec<usize> = skin["joints"].as_array().ok_or("skin without joints")?.iter().map(|x| x.as_u64().unwrap_or(0) as usize).collect();
+        let ibm: Vec<Xf> = match skin["inverseBindMatrices"].as_u64() {
+            Some(a) => accessor(a as usize)?.0.chunks(16).map(Xf::from_cols16).collect(),
+            None => vec![Xf::ID; joints.len()],
+        };
+        let b0 = rig.binds.len() as u32;
+        rig.binds.extend(joints.iter().zip(&ibm).map(|(j, m)| (*j, *m)));
+        for (k, jw) in gskin[mi].iter().enumerate() {
+            rig.vert[first + k] = jw.map(|(j, w)| if j == u32::MAX { (b0, 0.0) } else { (b0 + j.min(joints.len() as u32 - 1), w) });
+        }
+    }
+    Ok((out, mats, Some(rig)))
 }
 
 /// Kept for callers that only know .glb.

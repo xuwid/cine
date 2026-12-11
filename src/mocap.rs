@@ -111,6 +111,11 @@ fn residuals(rig: &Rig, h: &Human, p: &[f32], prev: Option<&[f32]>, o: &Obs, out
             out.push(W_PRIOR[k] * p[3 * k + a]);
         }
     }
+    // feet and knees stay roughly under the hips in depth: a camera looking down makes legs look short, and
+    // the cheapest single-view explanation would otherwise be legs scissored front-to-back
+    for (a, h, w) in [(15, 11, 2.0), (16, 12, 2.0), (13, 11, 1.0), (14, 12, 1.0)] {
+        out.push(w * (j[a].z - j[h].z));
+    }
     // spine twist is rare and invisible in 2D: arm placement must not be "explained" by twisting the chest
     out.push(2.5 * p[3 + 1]);
     // body stays roughly upright (pitch/roll); yaw (facing) is free
@@ -122,6 +127,11 @@ fn residuals(rig: &Rig, h: &Human, p: &[f32], prev: Option<&[f32]>, o: &Obs, out
     }
     for (n, k) in [3usize, 5].iter().enumerate() {
         out.push(1.2 * v3(p[3 * k], p[3 * k + 1], p[3 * k + 2]).dot(rig.arm_axis[n]));
+    }
+    // thighs rarely swing far backward while dancing; from the front that looks the same as a forward bend,
+    // so without this the knee can end up behind the hip (forward lift is negative X)
+    for k in [7, 9] {
+        out.push(3.0 * (p[3 * k] - 0.25).max(0.0));
     }
     // knees: hinge about X, bend one way only
     for k in [8, 10] {
@@ -283,7 +293,7 @@ fn retarget_proportions(mut frames: Vec<Option<Vec<[f32; 3]>>>, rest: &[V3; 17],
         rel.sort_by(f32::total_cmp);
         let subject = rel[(rel.len() as f32 * 0.95) as usize - 1];
         let model = ((rest[a] - rest[b]).len() + (rest[c] - rest[d]).len()) * 0.5 / torso3;
-        ratio[si] = (model / subject).clamp(0.75, 1.33);
+        ratio[si] = (model / subject).clamp(0.7, 1.5);
     }
     // shoulder and hip width: a narrower-looking body would otherwise be "explained" by turning it sideways
     let mut width = [1.0f32; 2];

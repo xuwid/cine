@@ -8,6 +8,7 @@ mod mesh;
 mod human;
 mod mcp;
 mod mocap;
+mod rig;
 mod physics;
 mod post;
 mod render;

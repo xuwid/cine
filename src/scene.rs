@@ -71,7 +71,7 @@ pub struct Output {
 
 pub struct Scene {
     pub meshes: Vec<(Mesh, Bvh)>,
-    pub humans: Vec<(usize, crate::human::Human)>,
+    pub humans: Vec<(usize, Box<dyn crate::rig::Pose>)>,
     pub has_cutouts: bool, // (mesh id, rig) re-posed every frame
     pub materials: Vec<Material>,
     pub objects: Vec<Object>,
@@ -332,7 +332,7 @@ pub fn load(path: &str) -> Result<Scene, String> {
     let mut objects: Vec<Object> = Vec::new();
     let mut glb_cache: HashMap<String, usize> = HashMap::new();
     let mut bodies: Vec<(usize, Body, V3, V3)> = Vec::new(); // (object, body, local centre, scale)
-    let mut humans: Vec<(usize, crate::human::Human)> = Vec::new();
+    let mut humans: Vec<(usize, Box<dyn crate::rig::Pose>)> = Vec::new();
     let objs = j["objects"].as_array().cloned().unwrap_or_default();
     for (oi, od) in objs.iter().enumerate() {
         let name = od["name"].as_str().map(String::from).unwrap_or(format!("object{oi}"));
@@ -351,7 +351,7 @@ pub fn load(path: &str) -> Result<Scene, String> {
             let m = h.pose(0.0);
             let b = Bvh::build(&m);
             meshes.push((m, b));
-            humans.push((meshes.len() - 1, h));
+            humans.push((meshes.len() - 1, Box::new(h)));
             let mats = crate::human::SLOTS
                 .iter()
                 .map(|n| GlbMat::plain(n, V3::splat(0.5), 0.0, 0.6))
@@ -368,6 +368,25 @@ pub fn load(path: &str) -> Result<Scene, String> {
             };
             let nodes: Vec<String> = od["nodes"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
             let key = format!("{}|{}", file.display(), nodes.join(","));
+            // rigged glTF + "dance": retarget cine's motion (procedural or video mocap) onto the file's skeleton
+            if let Some(dance) = od["dance"].as_str() {
+                let fname = file.to_str().unwrap();
+                let (m, mats, rig) = mesh::load_gltf_rig(fname, &nodes)?;
+                let rig = rig.ok_or(format!("{fname}: \"dance\" needs a rigged (skinned) glTF"))?;
+                let base = rel(od["base"].as_str().unwrap_or("assets/makehuman"));
+                let mut src = crate::human::Human::build(&base, [0.33, 0.33, 0.34], 1.75, dance, &[])?;
+                if let Some(f) = dance.strip_prefix("mocap:") {
+                    let (mo, rep) = crate::mocap::fit(&src, rel(f).to_str().unwrap())?;
+                    eprintln!("  mocap: {} frames ({} tracked), reprojection error {:.1} px", rep.frames, rep.tracked, rep.rms_px);
+                    src.motion = Some(mo);
+                }
+                let r = crate::rig::Rigged::new(m, rig, src)?;
+                let pm = crate::rig::Pose::pose(&r, 0.0);
+                let b = Bvh::build(&pm);
+                meshes.push((pm, b));
+                humans.push((meshes.len() - 1, Box::new(r)));
+                (meshes.len() - 1, mats)
+            } else {
             let (m, mats) = mesh::load_model(file.to_str().unwrap(), &nodes)?;
             let id = *glb_cache.entry(key).or_insert_with(|| {
                 let b = Bvh::build(&m);
@@ -375,6 +394,7 @@ pub fn load(path: &str) -> Result<Scene, String> {
                 meshes.len() - 1
             });
             (id, mats)
+            }
         } else {
             let m = match od["shape"].as_str().unwrap_or("box") {
                 "plane" => {

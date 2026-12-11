@@ -5,31 +5,54 @@ use std::sync::Arc;
 pub struct Tex {
     pub w: usize,
     pub h: usize,
-    pub px: Vec<V3>,
+    pub px: Vec<V3>,      // float pixels (HDR images)
+    pub p8: Vec<[u8; 4]>, // 8-bit RGBA pixels (everything else; 3x less memory than floats)
+    pub srgb: bool,
 }
 
 fn srgb_to_lin(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
+fn lut() -> &'static [f32; 256] {
+    static L: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    L.get_or_init(|| std::array::from_fn(|i| srgb_to_lin(i as f32 / 255.0)))
+}
+
 impl Tex {
     /// srgb=true for color maps; false for data maps (roughness, normal, hdr).
     pub fn load(path: &str, srgb: bool) -> Result<Tex, String> {
-        let img = image::open(path).map_err(|e| format!("{path}: {e}"))?.into_rgb32f();
+        let img = image::open(path).map_err(|e| format!("{path}: {e}"))?;
+        Ok(Tex::from_image(img, srgb))
+    }
+    pub fn from_bytes(bytes: &[u8], srgb: bool) -> Result<Tex, String> {
+        let img = image::load_from_memory(bytes).map_err(|e| format!("embedded image: {e}"))?;
+        Ok(Tex::from_image(img, srgb))
+    }
+    fn from_image(img: image::DynamicImage, srgb: bool) -> Tex {
         let (w, h) = (img.width() as usize, img.height() as usize);
-        let px = img
-            .pixels()
-            .map(|p| {
-                let c = v3(p[0], p[1], p[2]);
-                if srgb { v3(srgb_to_lin(c.x), srgb_to_lin(c.y), srgb_to_lin(c.z)) } else { c }
-            })
-            .collect();
-        Ok(Tex { w, h, px })
+        if matches!(img, image::DynamicImage::ImageRgb32F(_) | image::DynamicImage::ImageRgba32F(_)) {
+            let px = img.into_rgb32f().pixels().map(|p| v3(p[0], p[1], p[2])).collect();
+            return Tex { w, h, px, p8: Vec::new(), srgb: false };
+        }
+        let p8 = img.into_rgba8().pixels().map(|p| p.0).collect();
+        Tex { w, h, px: Vec::new(), p8, srgb }
+    }
+    fn idx(&self, x: i64, y: i64) -> usize {
+        y.rem_euclid(self.h as i64) as usize * self.w + x.rem_euclid(self.w as i64) as usize
     }
     pub fn fetch(&self, x: i64, y: i64) -> V3 {
-        let xi = x.rem_euclid(self.w as i64) as usize;
-        let yi = y.rem_euclid(self.h as i64) as usize;
-        self.px[yi * self.w + xi]
+        let i = self.idx(x, y);
+        if self.p8.is_empty() {
+            return self.px[i];
+        }
+        let c = self.p8[i];
+        if self.srgb {
+            let l = lut();
+            v3(l[c[0] as usize], l[c[1] as usize], l[c[2] as usize])
+        } else {
+            v3(c[0] as f32, c[1] as f32, c[2] as f32) * (1.0 / 255.0)
+        }
     }
     /// Bilinear, wrapping. (u,v) in texture tiles; v=0 is the image top.
     pub fn sample(&self, u: f32, v: f32) -> V3 {
@@ -41,6 +64,13 @@ impl Tex {
         let a = self.fetch(x0, y0).lerp(self.fetch(x0 + 1, y0), fx);
         let b = self.fetch(x0, y0 + 1).lerp(self.fetch(x0 + 1, y0 + 1), fx);
         a.lerp(b, fy)
+    }
+    /// Nearest-texel alpha (1 for images without alpha).
+    pub fn alpha(&self, u: f32, v: f32) -> f32 {
+        if self.p8.is_empty() {
+            return 1.0;
+        }
+        self.p8[self.idx((u * self.w as f32) as i64, (v * self.h as f32) as i64)][3] as f32 / 255.0
     }
 }
 
@@ -73,6 +103,9 @@ pub struct Material {
     pub sss: f32,       // subsurface-like softness (0 = plain diffuse)
     pub sss_color: V3,  // per-channel scatter reach (skin: red travels furthest)
     pub pores: f32,     // micro-bump strength, specular only
+    pub mr_tex: Option<Arc<Tex>>,       // glTF metallic-roughness map: G = roughness, B = metallic (scales the factors)
+    pub emissive_tex: Option<Arc<Tex>>, // multiplies `emission`
+    pub alpha_cutoff: f32,              // >0: albedo alpha below this is a hole (foliage, fences, hair cards)
 }
 
 impl Default for Material {
@@ -96,6 +129,9 @@ impl Default for Material {
             sss: 0.0,
             sss_color: v3(1.0, 0.35, 0.2),
             pores: 0.0,
+            mr_tex: None,
+            emissive_tex: None,
+            alpha_cutoff: 0.0,
         }
     }
 }
@@ -114,12 +150,13 @@ pub struct Surface {
 
 impl Material {
     /// p, n: object-space hit point and (interpolated) normal. uv: mesh uv.
-    pub fn eval(&self, p: V3, n: V3, uv: [f32; 2]) -> Surface {
+    pub fn eval(&self, p: V3, n: V3, uv: [f32; 2], tan: Option<(V3, f32)>) -> Surface {
         let mut base = self.base;
         let mut rough = self.rough;
         let mut metallic = self.metallic;
         let mut sn = n;
-        let has_tex = self.albedo.is_some() || self.rough_tex.is_some() || self.normal_tex.is_some();
+        let has_tex = self.albedo.is_some() || self.rough_tex.is_some() || self.normal_tex.is_some() || self.mr_tex.is_some();
+        let mut emission = self.emission;
         if has_tex {
             let s = 1.0 / self.tex_scale.max(1e-4);
             // sample(tex) -> value, either triplanar-blended or via mesh uv
@@ -142,6 +179,14 @@ impl Material {
             if let Some(t) = &self.rough_tex {
                 rough = sample(t).x;
             }
+            if let Some(t) = &self.mr_tex {
+                let c = sample(t);
+                rough *= c.y;
+                metallic *= c.z;
+            }
+            if let Some(t) = &self.emissive_tex {
+                emission = emission * sample(t);
+            }
             if let Some(t) = &self.normal_tex {
                 // tangent-space normals (OpenGL convention) -> world offsets per projection plane
                 let tn = |t: &Tex, u: f32, v: f32| {
@@ -156,7 +201,14 @@ impl Material {
                     sn = (n + off - n * off.dot(n)).norm();
                 } else {
                     let (tx, ty) = tn(t, uv[0] * s, uv[1] * s);
-                    let (t1, t2) = onb(n);
+                    // real tangent frame from the mesh when available (imported models), else arbitrary
+                    let (t1, t2) = match tan {
+                        Some((t, w)) if t.len() > 1e-6 => {
+                            let t = (t - n * t.dot(n)).norm();
+                            (t, n.cross(t) * w)
+                        }
+                        _ => onb(n),
+                    };
                     sn = (n + t1 * tx + t2 * ty).norm();
                 }
             }
@@ -193,7 +245,7 @@ impl Material {
             rough: rough.clamp(0.02, 1.0),
             transmission: self.transmission,
             ior: self.ior,
-            emission: self.emission,
+            emission,
             n: sn,
         }
     }

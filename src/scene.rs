@@ -69,7 +69,8 @@ pub struct Output {
 
 pub struct Scene {
     pub meshes: Vec<(Mesh, Bvh)>,
-    pub humans: Vec<(usize, crate::human::Human)>, // (mesh id, rig) re-posed every frame
+    pub humans: Vec<(usize, crate::human::Human)>,
+    pub has_cutouts: bool, // (mesh id, rig) re-posed every frame
     pub materials: Vec<Material>,
     pub objects: Vec<Object>,
     pub env: Env,
@@ -334,21 +335,34 @@ pub fn load(path: &str) -> Result<Scene, String> {
             let hd = &od["human"];
             let eth = vec3(&hd["ethnic"], v3(0.33, 0.33, 0.34));
             let shape: Vec<(String, f32)> = hd["shape"].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_f64().unwrap_or(0.0) as f32)).collect()).unwrap_or_default();
-            let h = crate::human::Human::build(&rel(hd["base"].as_str().unwrap_or("assets/makehuman")), [eth.x, eth.y, eth.z], f(&hd["height"], 1.75), hd["dance"].as_str().unwrap_or(""), &shape)?;
+            let dance = hd["dance"].as_str().unwrap_or("");
+            let mut h = crate::human::Human::build(&rel(hd["base"].as_str().unwrap_or("assets/makehuman")), [eth.x, eth.y, eth.z], f(&hd["height"], 1.75), dance, &shape)?;
+            if let Some(file) = dance.strip_prefix("mocap:") {
+                let (m, rep) = crate::mocap::fit(&h, rel(file).to_str().unwrap())?;
+                eprintln!("  mocap: {} frames ({} tracked), reprojection error {:.1} px", rep.frames, rep.tracked, rep.rms_px);
+                h.motion = Some(m);
+            }
             let m = h.pose(0.0);
             let b = Bvh::build(&m);
             meshes.push((m, b));
             humans.push((meshes.len() - 1, h));
             let mats = crate::human::SLOTS
                 .iter()
-                .map(|n| GlbMat { name: n.to_string(), base: V3::splat(0.5), alpha: 1.0, metallic: 0.0, rough: 0.6, emission: V3::ZERO, transmission: 0.0 })
+                .map(|n| GlbMat::plain(n, V3::splat(0.5), 0.0, 0.6))
                 .collect();
             (meshes.len() - 1, mats)
-        } else if od["glb"].is_string() || od["sculta"].is_string() {
-            let file = if let Some(s) = od["sculta"].as_str() { assets::sculta(&rel(s), &cache.join("sculta"))? } else { rel(od["glb"].as_str().unwrap()) };
+        } else if od["model"].is_string() || od["glb"].is_string() || od["sculta"].is_string() {
+            let spec = od["model"].as_str().or(od["glb"].as_str()).unwrap_or("");
+            let file = if let Some(s) = od["sculta"].as_str() {
+                assets::sculta(&rel(s), &cache.join("sculta"))?
+            } else if spec.starts_with("polyhaven:") {
+                assets::model(spec, &cache)?
+            } else {
+                rel(spec)
+            };
             let nodes: Vec<String> = od["nodes"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
             let key = format!("{}|{}", file.display(), nodes.join(","));
-            let (m, mats) = mesh::load_glb(file.to_str().unwrap(), &nodes)?;
+            let (m, mats) = mesh::load_model(file.to_str().unwrap(), &nodes)?;
             let id = *glb_cache.entry(key).or_insert_with(|| {
                 let b = Bvh::build(&m);
                 meshes.push((m, b));
@@ -380,13 +394,24 @@ pub fn load(path: &str) -> Result<Scene, String> {
                 let id = o.and_then(|n| mat_ids.get(n)).or(mat_ids.get(&gm.name)).copied();
                 let id = id.unwrap_or_else(|| {
                     let glass = gm.transmission > 0.5;
+                    let textured = gm.albedo.is_some() || gm.mr.is_some() || gm.normal.is_some();
                     materials.push(Material {
                         name: format!("{name}/{}", gm.name),
+                        // with an albedo map the factor becomes a tint, exactly like glTF
                         base: gm.base,
+                        tint: gm.base,
                         metallic: gm.metallic,
                         rough: gm.rough,
                         transmission: if glass { 1.0 } else { 0.0 },
                         emission: gm.emission,
+                        albedo: gm.albedo.clone(),
+                        mr_tex: gm.mr.clone(),
+                        normal_tex: gm.normal.clone(),
+                        normal_strength: gm.normal_scale,
+                        emissive_tex: gm.emissive.clone(),
+                        alpha_cutoff: gm.alpha_cutoff,
+                        triplanar: !textured,
+                        tex_scale: 1.0,
                         ..Default::default()
                     });
                     materials.len() - 1
@@ -507,5 +532,6 @@ pub fn load(path: &str) -> Result<Scene, String> {
         shutter_deg: f(&c["shutter"], 180.0),
     };
 
-    Ok(Scene { meshes, humans, materials, objects, env, sun, lights, camera, out })
+    let has_cutouts = materials.iter().any(|m| m.alpha_cutoff > 0.0 && m.albedo.is_some());
+    Ok(Scene { meshes, humans, has_cutouts, materials, objects, env, sun, lights, camera, out })
 }

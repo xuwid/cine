@@ -19,10 +19,10 @@ const EYE: u32 = 7;
 const IRIS: u32 = 8;
 const PUPIL: u32 = 9;
 
-struct Bone {
-    name: String,
-    parent: Option<usize>,
-    head: V3,
+pub(crate) struct Bone {
+    pub name: String,
+    pub parent: Option<usize>,
+    pub head: V3,
 }
 
 pub struct Human {
@@ -30,9 +30,11 @@ pub struct Human {
     tri: Vec<[u32; 3]>,
     mat: Vec<u32>,
     infl: Vec<[(u16, f32); 4]>,
-    bones: Vec<Bone>, // parents always precede children
+    pub(crate) bones: Vec<Bone>, // parents always precede children
     idx: HashMap<String, usize>,
     pub dance: String,
+    pub eyes: (V3, V3),                         // rest eye centres (left, right)
+    pub motion: Option<crate::mocap::Motion>,   // captured animation (dance = "mocap:...")
 }
 
 fn read(p: &Path) -> Result<String, String> {
@@ -467,18 +469,18 @@ impl Human {
             }
         }
         let _ = (SKIN, SHIRT);
-        Ok(Human { rest: out_pos, tri: out_tri, mat: out_mat, infl, bones, idx, dance: dance.to_string() })
+        Ok(Human { rest: out_pos, tri: out_tri, mat: out_mat, infl, bones, idx, dance: dance.to_string(), eyes: (le, re), motion: None })
     }
 
     /// Posed, skinned mesh at time t (seconds).
-    pub fn pose(&self, t: f32) -> Mesh {
-        let local = match self.dance.as_str() {
-            "bhangra" => self.bhangra(t),
-            _ => HashMap::new(),
-        };
-        // forward kinematics: global rotation and head position per bone
+    pub fn bone(&self, name: &str) -> Option<usize> {
+        self.idx.get(name).copied()
+    }
+
+    /// Forward kinematics from per-bone local rotations (rest-aligned axes, about each bone head).
+    /// Returns global rotations and the skinning transform per bone (head position = skin[i].point(rest head)).
+    pub fn fk(&self, local: &HashMap<usize, Quat>) -> (Vec<Quat>, Vec<Xf>) {
         let mut gr: Vec<Quat> = Vec::with_capacity(self.bones.len());
-        let mut gp: Vec<V3> = Vec::with_capacity(self.bones.len());
         let mut skin: Vec<Xf> = Vec::with_capacity(self.bones.len());
         for (i, b) in self.bones.iter().enumerate() {
             let q = local.get(&i).copied().unwrap_or(Quat::ID);
@@ -487,9 +489,17 @@ impl Human {
                 None => (q, b.head),
             };
             gr.push(r);
-            gp.push(p);
             skin.push(Xf::trs(p - r.rotate(b.head), r, V3::ONE));
         }
+        (gr, skin)
+    }
+
+    pub fn pose(&self, t: f32) -> Mesh {
+        let (local, root) = match &self.motion {
+            Some(m) => m.sample(t),
+            None => (if self.dance == "bhangra" { self.bhangra(t) } else { HashMap::new() }, v3(0.0, self.hop(t), 0.0)),
+        };
+        let (_, skin) = self.fk(&local);
         let mut pos: Vec<V3> = self
             .rest
             .iter()
@@ -498,10 +508,11 @@ impl Human {
             .collect();
         // plant: lowest point on the floor (plus hop height)
         let lo = pos.iter().fold(f32::MAX, |a, p| a.min(p.y));
-        let lift = self.hop(t) - lo;
-        pos.iter_mut().for_each(|p| p.y += lift);
+        // root.y = hop / jump height; root.x,z = foot-lock shift (mocap)
+        let shift = v3(root.x, root.y - lo, root.z);
+        pos.iter_mut().for_each(|p| *p = *p + shift);
         let nrm = vertex_normals(&pos, &self.tri);
-        Mesh { uv: vec![[0.0, 0.0]; pos.len()], pos, nrm, tri: self.tri.clone(), mat: self.mat.clone() }
+        Mesh { uv: vec![[0.0, 0.0]; pos.len()], pos, nrm, tri: self.tri.clone(), mat: self.mat.clone(), tan: Vec::new() }
     }
 
     fn hop(&self, t: f32) -> f32 {
@@ -514,7 +525,7 @@ impl Human {
     }
 
     /// Procedural bhangra: dhamaal (arms up, shoulder bounce) then alternating knee lifts.
-    fn bhangra(&self, t: f32) -> HashMap<usize, Quat> {
+    pub fn bhangra(&self, t: f32) -> HashMap<usize, Quat> {
         use std::f32::consts::PI;
         let mut m: HashMap<usize, Quat> = HashMap::new();
         let mut set = |name: &str, q: Quat| {

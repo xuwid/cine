@@ -6,6 +6,8 @@ mod material;
 mod math;
 mod mesh;
 mod human;
+mod mcp;
+mod mocap;
 mod physics;
 mod post;
 mod render;
@@ -20,7 +22,11 @@ const USAGE: &str = "cine 0.1 - path-traced cinematic renderer for Sculta / glTF
 USAGE:
   cine render <scene.json> [--out DIR] [--frame N | --frames A..B] [--spp N] [--scale S] [--preview] [--no-video]
   cine info   <scene.json>
-  cine fetch  hdri|texture <polyhaven-id[@1k|2k|4k]> [--assets DIR]
+  cine fetch  hdri|texture|model <polyhaven-id[@1k|2k|4k]> [--assets DIR]
+  cine mocap  <video> [--out clip.json] [--model yolo11s-pose.pt] [--python PY]
+              video -> body keypoints; use in a scene as \"human\": {\"dance\": \"mocap:clip.json\"}
+  cine mocap-check <clip.json> [--base DIR] [--truth bhangra]   fit report (+ error vs a known dance)
+  cine mcp    run as an MCP server on stdio (for AI agents)
 
   --preview   quick look: 1/2 resolution, 8 spp
   --scale S   resolution multiplier (e.g. 0.5)
@@ -34,12 +40,16 @@ fn arg_val<'a>(args: &'a [String], k: &str) -> Option<&'a str> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let res = match args.first().map(|s| s.as_str()) {
-        Some("render") if args.len() >= 2 => cmd_render(&args[1], &args[2..]),
-        Some("info") if args.len() >= 2 => cmd_info(&args[1]),
+        Some("render") if args.len() >= 2 => cmd_render(&args[1], &args[2..]).map(|_| ()),
+        Some("info") if args.len() >= 2 => info_text(&args[1]).map(|t| print!("{t}")),
+        Some("mcp") => mcp::serve(),
+        Some("mocap") if args.len() >= 2 => cmd_mocap(&args[1], &args[2..]).map(|p| println!("{p}")),
+        Some("mocap-check") if args.len() >= 2 => cmd_mocap_check(&args[1], &args[2..]),
         Some("fetch") if args.len() >= 3 => {
             let cache = PathBuf::from(arg_val(&args, "--assets").unwrap_or("assets"));
             match args[1].as_str() {
                 "hdri" => assets::hdri(&args[2], &cache).map(|p| println!("{}", p.display())),
+                "model" => assets::model(&args[2], &cache).map(|p| println!("{}", p.display())),
                 _ => assets::texture_set(&args[2], &cache).map(|(a, _, _)| println!("{}", a.parent().unwrap().display())),
             }
         }
@@ -54,21 +64,23 @@ fn main() {
     }
 }
 
-fn cmd_info(path: &str) -> Result<(), String> {
+pub fn info_text(path: &str) -> Result<String, String> {
+    use std::fmt::Write;
+    let mut out = String::new();
     let sc = scene::load(path)?;
     let tris: usize = sc.meshes.iter().map(|m| m.0.tri.len()).sum();
-    println!("objects: {}  meshes: {}  triangles: {}  materials: {}", sc.objects.len(), sc.meshes.len(), tris, sc.materials.len());
+    let _ = writeln!(out, "objects: {}  meshes: {}  triangles: {}  materials: {}", sc.objects.len(), sc.meshes.len(), tris, sc.materials.len());
     for o in &sc.objects {
         let x = o.anim.at(0.0);
         let t_end = sc.out.end as f32 / sc.out.fps;
         let e = o.anim.at(t_end).point(o.center);
-        println!("  {:<16} mesh {:>2}  tris {:>7}  at ({:.2},{:.2},{:.2})  centre@end ({:.2},{:.2},{:.2}){}", o.name, o.mesh, sc.meshes[o.mesh].0.tri.len(), x.m[0][3], x.m[1][3], x.m[2][3], e.x, e.y, e.z, if o.anim.baked.is_some() { "  [physics]" } else { "" });
+        let _ = writeln!(out, "  {:<16} mesh {:>2}  tris {:>7}  at ({:.2},{:.2},{:.2})  centre@end ({:.2},{:.2},{:.2}){}", o.name, o.mesh, sc.meshes[o.mesh].0.tri.len(), x.m[0][3], x.m[1][3], x.m[2][3], e.x, e.y, e.z, if o.anim.baked.is_some() { "  [physics]" } else { "" });
     }
-    println!("frames {}..{} @ {} fps, {}x{}, {} spp", sc.out.start, sc.out.end, sc.out.fps, sc.out.width, sc.out.height, sc.out.spp);
-    Ok(())
+    let _ = writeln!(out, "frames {}..{} @ {} fps, {}x{}, {} spp", sc.out.start, sc.out.end, sc.out.fps, sc.out.width, sc.out.height, sc.out.spp);
+    Ok(out)
 }
 
-fn cmd_render(path: &str, args: &[String]) -> Result<(), String> {
+pub fn cmd_render(path: &str, args: &[String]) -> Result<PathBuf, String> {
     let t_load = Instant::now();
     let mut sc = scene::load(path)?;
     let stem = Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("scene").to_string();
@@ -114,6 +126,7 @@ fn cmd_render(path: &str, args: &[String]) -> Result<(), String> {
             .arg(out_dir.join("frame_%04d.png"))
             .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16"])
             .arg(&mp4)
+            .stdout(std::io::stderr())
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
@@ -122,6 +135,37 @@ fn cmd_render(path: &str, args: &[String]) -> Result<(), String> {
         } else {
             eprintln!("(ffmpeg not available or failed; frames kept as PNG)");
         }
+    }
+    Ok(out_dir)
+}
+
+const MOCAP_PY: &str = include_str!("../tools/mocap.py");
+
+/// Run the keypoint extractor (Python + Ultralytics YOLO pose) on a video. Returns the JSON path.
+pub fn cmd_mocap(video: &str, args: &[String]) -> Result<String, String> {
+    let out = arg_val(args, "--out").map(String::from).unwrap_or_else(|| format!("{}.pose.json", Path::new(video).with_extension("").display()));
+    let script = std::env::temp_dir().join("cine_mocap.py");
+    std::fs::write(&script, MOCAP_PY).map_err(|e| e.to_string())?;
+    let py = arg_val(args, "--python").map(String::from).or_else(|| std::env::var("CINE_PYTHON").ok()).unwrap_or("python3".into());
+    let mut cmd = Command::new(&py);
+    cmd.arg("-I").arg(&script).arg(video).arg(&out);
+    if let Some(m) = arg_val(args, "--model") {
+        cmd.args(["--model", m]);
+    }
+    cmd.stdout(std::io::stderr()); // keep stdout clean (MCP speaks JSON-RPC on it)
+    let ok = cmd.status().map_err(|e| format!("{py}: {e} (set --python or CINE_PYTHON to a Python with ultralytics)"))?.success();
+    if ok { Ok(out) } else { Err("keypoint extraction failed".into()) }
+}
+
+fn cmd_mocap_check(kp: &str, args: &[String]) -> Result<(), String> {
+    let base = PathBuf::from(arg_val(args, "--base").unwrap_or("assets/makehuman"));
+    let h = human::Human::build(&base, [0.2, 0.3, 0.5], 1.63, arg_val(args, "--truth").unwrap_or(""), &[])?;
+    let t0 = Instant::now();
+    let (m, rep) = mocap::fit(&h, kp)?;
+    println!("frames {}  tracked {}  reprojection RMS {:.1} px  fit time {:.1}s", rep.frames, rep.tracked, rep.rms_px, t0.elapsed().as_secs_f32());
+    if arg_val(args, "--truth") == Some("bhangra") {
+        let e = mocap::mpjpe_vs(&h, &m, &|t| h.bhangra(t))?;
+        println!("joint position error vs ground truth (MPJPE, yaw-aligned): {e:.1} cm");
     }
     Ok(())
 }

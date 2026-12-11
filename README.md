@@ -12,7 +12,7 @@ It runs on the CPU in a single 1.4 MB Rust binary with three crates and no GPU, 
 ## Why
 Blender is huge and built for people clicking a mouse. cine is the opposite. The whole scene is plain JSON that a
 script or an LLM agent can write, diff and change, and the renderer is small enough to read in an afternoon
-(about 3.5k lines). Modelling comes from [Sculta](https://github.com/wrong-nebula/sculta), a headless
+(about 5k lines). Modelling comes from [Sculta](https://github.com/wrong-nebula/sculta), a headless
 procedural modeller. Assets come from free CC0 libraries and are fetched on demand.
 
 ## Quick start
@@ -30,8 +30,57 @@ cd scenes
 ```text
 cine render <scene.json> [--frame N | --frames A..B] [--spp N] [--scale S] [--preview] [--out DIR] [--no-video]
 cine info   <scene.json>                  # objects, triangles, physics end positions, frame range
-cine fetch  hdri|texture <polyhaven-id> [--assets DIR]
+cine fetch  hdri|texture|model <polyhaven-id> [--assets DIR]
+cine mocap  <video.mp4> [--out clip.pose.json]   # computer-vision motion capture
+cine mcp                                  # MCP server for AI agents (stdio)
 ```
+
+## Bring your own models
+`"model"` accepts **`.glb` / `.gltf` / `.obj`** files, or `polyhaven:<id>` for any of Poly Haven's 500+ photoscanned CC0 models.
+- **glTF:** the full PBR material is imported:
+  - maps: base colour, metallic-roughness, normal (with real tangents), emissive
+  - alpha cutouts for leaves, fences and hair cards
+  - transmission and emissive strength
+  - embedded or external textures, data URIs, and the node hierarchy
+- **OBJ + MTL:** `Kd/Ks/Ns/Ke/d`, `map_Kd`, `map_Bump`/`norm`, `map_Ke`, and the PBR keys `Pr`/`Pm`/`map_Pr`.
+- **Overrides:** any material in the file can be replaced by name, for example `"materials": {"Wood": "my_wood"}`.
+- **Other formats:** convert FBX, USD, or files from Sketchfab or Quixel to glTF with Blender or `assimp export in.fbx out.glb`.
+- Textures are stored as 8-bit, so a 4K map costs 64 MB of RAM rather than 200 MB.
+
+```jsonc
+{ "name": "chest", "model": "polyhaven:metal_tool_chest", "position": [1, 0, -0.4], "rotation": [0, -20, 0] }
+{ "name": "hero",  "model": "models/my_character.glb", "scale": [0.01, 0.01, 0.01] }   // cm -> m
+```
+See `scenes/import_showcase.json` for a full example.
+
+## Motion capture from video
+```bash
+cine mocap dance.mp4 --out clips/dance.pose.json   # needs Python with: pip install ultralytics opencv-python
+```
+Then use it in a scene: `"human": {"dance": "mocap:clips/dance.pose.json"}`.
+
+1. **Track:** YOLO pose finds the performer's 17 body keypoints in each frame and follows the same person across frames.
+   A One-Euro filter removes jitter without adding lag.
+2. **Fit in 3D:** Levenberg–Marquardt fits the MakeHuman skeleton to the keypoints. It uses:
+   - reprojection error and temporal smoothness
+   - knee and elbow hinges that bend one way only
+   - twist limits on the limbs and an upright-torso prior
+   - the performer's limb proportions, measured from the whole clip, so length mismatches aren't misread as depth
+3. **Clean up:** the result is smoothed, planted feet are locked (the root slides instead of the feet), and jumps are detected
+   from the ground line.
+
+On a known animation (`cine mocap-check clip.json --truth bhangra`), the joint error is 7–11 cm with the full body in view
+and about 3 px of reprojection error. Fitting runs at about 100 frames/s. Keypoint tracking is about 1 frame/s on an old dual-core CPU.
+Limits: one performer, a mostly static camera, and the person's facing direction is relative to the camera.
+
+## Use from AI agents (MCP)
+`cine mcp` speaks the Model Context Protocol over stdio. Agents get these tools:
+`scene_format`, `write_scene`, `scene_info`, `render_frame` (returns the image so the agent can see it),
+`render_video`, `mocap`, `search_assets` and `fetch_asset`.
+```bash
+claude mcp add cine -- /path/to/cine/target/release/cine mcp          # Claude Code
+```
+For Claude Desktop or other clients, add a server with `"command": "/path/to/cine"` and `"args": ["mcp"]`.
 
 ## Scene format
 Every key is optional. Positions are in metres, Y is up, and angles are in degrees. Colours are sRGB in 0–1.
@@ -91,6 +140,9 @@ Every key is optional. Positions are in metres, Y is up, and angles are in degre
 | `anim.rs` | Keyframe tracks (Catmull-Rom splines, quaternion slerp), camera rigs, handheld noise |
 | `physics.rs` | Sequential-impulse rigid bodies with Coulomb friction and sleeping, baked to tracks |
 | `human.rs` | MakeHuman loader, targets, linear-blend skinning, clothing shells, strand hair, procedural dances |
+| `mocap.rs` | video keypoints → 3D skeleton fit (LM), proportion retargeting, foot locking, jumps |
+| `mesh.rs` | glTF 2.0 / OBJ+MTL import with full PBR textures and tangents; primitives |
+| `mcp.rs` | MCP server for agents |
 | `post.rs` | Edge-aware à-trous denoiser (albedo demodulated), ACES tone map, bloom, haze, grain, letterbox |
 | `assets.rs` | Poly Haven and Sculta fetching and compiling, with caching |
 
@@ -103,10 +155,11 @@ Use `--preview` or `--scale 0.5 --spp 8` while you set up a shot.
 ## Contributing
 Run `cargo test --release` before you open a PR (CI runs it on Linux and macOS).
 Good first areas:
-- more dances and poses (`human.rs`)
+- skinned glTF characters with their own animations (Mixamo-style rigs)
+- motion capture with multiple people or a moving camera
+- deformation motion blur for skinned meshes
 - a random-walk subsurface model
 - cloth
-- an MCP server so agents can drive cine directly
 - GPU (wgpu) tracing
 
 ## Licence and credits

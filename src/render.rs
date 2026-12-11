@@ -112,7 +112,35 @@ impl<'a> Ctx<'a> {
         Ctx { sc, inst, cams }
     }
 
+    /// Closest/any hit, skipping alpha-cutout texels (leaves, fences): re-traces past them.
     fn trace(&self, o: V3, d: V3, tmax: f32, k: usize, any: bool) -> Option<(usize, crate::bvh::Hit)> {
+        if !self.sc.has_cutouts {
+            return self.trace_raw(o, d, tmax, k, any);
+        }
+        let mut skipped = 0.0f32;
+        for _ in 0..32 {
+            // any-hit could return a cut-out texel behind a real occluder, so use closest-hit here
+            let (oi, mut h) = self.trace_raw(o + d * skipped, d, tmax - skipped, k, false)?;
+            if !self.cut_out(oi, &h) {
+                h.t += skipped;
+                return Some((oi, h));
+            }
+            skipped += h.t + 1e-4;
+        }
+        None
+    }
+
+    fn cut_out(&self, oi: usize, h: &crate::bvh::Hit) -> bool {
+        let mat = self.mat_of(oi, h.tri);
+        let Some(t) = (mat.alpha_cutoff > 0.0).then_some(()).and(mat.albedo.as_ref()) else { return false };
+        let m = &self.sc.meshes[self.sc.objects[oi].mesh].0;
+        let [a, b, c] = m.tri[h.tri as usize].map(|i| i as usize);
+        let w = 1.0 - h.u - h.v;
+        let (u, v) = (m.uv[a][0] * w + m.uv[b][0] * h.u + m.uv[c][0] * h.v, m.uv[a][1] * w + m.uv[b][1] * h.u + m.uv[c][1] * h.v);
+        t.alpha(u, v) < mat.alpha_cutoff
+    }
+
+    fn trace_raw(&self, o: V3, d: V3, tmax: f32, k: usize, any: bool) -> Option<(usize, crate::bvh::Hit)> {
         let inv_d = v3(1.0 / d.x, 1.0 / d.y, 1.0 / d.z);
         let mut best: Option<(usize, crate::bvh::Hit)> = None;
         let mut tmax = tmax;
@@ -174,7 +202,11 @@ impl<'a> Ctx<'a> {
         let uv = [m.uv[a][0] * w + m.uv[b][0] * h.u + m.uv[c][0] * h.v, m.uv[a][1] * w + m.uv[b][1] * h.u + m.uv[c][1] * h.v];
         let ngl = (m.pos[b] - m.pos[a]).cross(m.pos[c] - m.pos[a]);
         let mat = &self.sc.materials[obj.slots.get(m.mat[h.tri as usize] as usize).copied().unwrap_or(0)];
-        let s = mat.eval(pl, nl, uv);
+        let tan = (m.tan.len() == m.pos.len()).then(|| {
+            let t = |i: usize| v3(m.tan[i][0], m.tan[i][1], m.tan[i][2]);
+            (t(a) * w + t(b) * h.u + t(c) * h.v, if m.tan[a][3] < 0.0 { -1.0 } else { 1.0 })
+        });
+        let s = mat.eval(pl, nl, uv, tan);
         let inv = &self.inst[k][oi].inv;
         let ng = inv.normal_from_inv(ngl);
         // Hanika 2021: project onto each vertex's tangent plane and interpolate, so smooth-shaded

@@ -5,3 +5,5 @@
 /scenes/dbg_*.json
 /scenes/portrait_key.json
 .DS_Store
+/scenes/renders
+/scenes/models/DamagedHelmet.glb

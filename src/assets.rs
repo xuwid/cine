@@ -33,6 +33,30 @@ fn parse(spec: &str) -> (String, String) {
     }
 }
 
+/// Poly Haven 3D model (photoscanned, CC0) as glTF + textures. Returns the .gltf path.
+pub fn model(spec: &str, cache: &Path) -> Result<PathBuf, String> {
+    let (id, res) = parse(spec);
+    let dir = cache.join(format!("{id}_{res}"));
+    let gltf = dir.join(format!("{id}.gltf"));
+    if !gltf.exists() {
+        let j = files_json(&id)?;
+        let g = &j["gltf"][&res]["gltf"];
+        let url = g["url"].as_str().ok_or(format!("Poly Haven '{id}' has no {res} glTF model"))?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        eprintln!("  fetching model {id} ({res})");
+        for (rel, f) in g["include"].as_object().into_iter().flatten() {
+            let out = dir.join(rel);
+            if rel.contains("..") {
+                return Err(format!("refusing path {rel}"));
+            }
+            std::fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
+            curl(f["url"].as_str().unwrap_or(""), &out)?;
+        }
+        curl(url, &gltf)?;
+    }
+    Ok(gltf)
+}
+
 pub fn hdri(spec: &str, cache: &Path) -> Result<PathBuf, String> {
     let (id, res) = parse(spec);
     let out = cache.join(format!("{id}_{res}.hdr"));
@@ -101,4 +125,28 @@ pub fn sculta(script: &Path, cache: &Path) -> Result<PathBuf, String> {
         Some(_) => Ok(out),
         None => Err(format!("could not run sculta on {} (set CINE_SCULTA to the sculta binary)", script.display())),
     }
+}
+
+/// Search Poly Haven (kind: hdris | textures | models) by id/name/tag substring. Returns (id, name, categories).
+pub fn search(kind: &str, query: &str) -> Result<Vec<(String, String, String)>, String> {
+    let out = Command::new("curl")
+        .args(["-fsSL", "-A", "cine-renderer/0.1", &format!("https://api.polyhaven.com/assets?t={kind}")])
+        .output()
+        .map_err(|e| format!("curl: {e}"))?;
+    let j: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    let q = query.to_lowercase();
+    let mut hits: Vec<(String, String, String)> = j
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(id, a)| {
+            let name = a["name"].as_str().unwrap_or("").to_string();
+            let cats: Vec<&str> = a["categories"].as_array().into_iter().flatten().filter_map(|c| c.as_str()).collect();
+            let tags: Vec<&str> = a["tags"].as_array().into_iter().flatten().filter_map(|c| c.as_str()).collect();
+            let hay = format!("{id} {name} {} {}", cats.join(" "), tags.join(" ")).to_lowercase();
+            (q.is_empty() || q.split_whitespace().all(|w| hay.contains(w))).then(|| (id.clone(), name, cats.join(", ")))
+        })
+        .collect();
+    hits.sort();
+    Ok(hits)
 }

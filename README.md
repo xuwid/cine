@@ -90,6 +90,15 @@ On a known animation (`cine mocap-check clip.json --truth bhangra`), the joint e
 and about 3 px of reprojection error. Fitting runs at about 100 frames/s. Keypoint tracking is about 1 frame/s on an old dual-core CPU.
 Limits: one performer, a mostly static camera, and the person's facing direction is relative to the camera.
 
+### On any rigged character
+Give a skinned glTF model a `dance` and cine retargets the motion onto its own skeleton:
+```json
+{"name": "eric", "model": "models/eric/scene.gltf", "scale": [0.01, 0.01, 0.01], "dance": "mocap:clips/hiphop.pose.json"}
+```
+Bones are matched by name (Unreal, Mixamo and 3ds Max Biped naming all work). Each limb is aimed where the performer's limb
+points, the character keeps its own bone lengths, root travel is scaled to its leg length, and the feet are planted on the floor.
+Photo-scanned people such as Renderpeople's free rigged samples on Sketchfab look far more real than a generated human.
+
 ## Use from AI agents (MCP)
 `cine mcp` speaks the Model Context Protocol over stdio. Agents get these tools:
 `scene_format`, `write_scene`, `scene_info`, `render_frame` (returns the image so the agent can see it),
@@ -182,3 +191,8 @@ Good first areas:
 ## Licence and credits
 cine is licensed under GPL-3.0-or-later, matching Sculta. Assets are not bundled; they are downloaded from
 [Poly Haven](https://polyhaven.com) and [MakeHuman](https://github.com/makehumancommunity/makehuman), both CC0.
+
+The hip-hop render uses "Eric Rigged 001 - Rigged 3D Business Man"
+(https://sketchfab.com/3d-models/eric-rigged-001-rigged-3d-business-man-a46bc9f67aaa415bb4f3241eef900e7f) by
+Renderpeople (https://sketchfab.com/renderpeople), licensed under CC-BY-4.0. The model is not included in this repository.
+The motion source is a free stock clip from Mixkit (Mixkit Free License).

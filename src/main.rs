@@ -125,7 +125,7 @@ pub fn cmd_render(path: &str, args: &[String]) -> Result<PathBuf, String> {
             .arg(sc.out.fps.to_string())
             .args(["-start_number", &a.to_string(), "-i"])
             .arg(out_dir.join("frame_%04d.png"))
-            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16"])
+            .args(["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16"])
             .arg(&mp4)
             .stdout(std::io::stderr())
             .status()

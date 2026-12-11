@@ -111,6 +111,8 @@ fn residuals(rig: &Rig, h: &Human, p: &[f32], prev: Option<&[f32]>, o: &Obs, out
             out.push(W_PRIOR[k] * p[3 * k + a]);
         }
     }
+    // spine twist is rare and invisible in 2D: arm placement must not be "explained" by twisting the chest
+    out.push(2.5 * p[3 + 1]);
     // body stays roughly upright (pitch/roll); yaw (facing) is free
     out.push(0.6 * p[0]);
     out.push(0.6 * p[2]);
@@ -283,6 +285,43 @@ fn retarget_proportions(mut frames: Vec<Option<Vec<[f32; 3]>>>, rest: &[V3; 17],
         let model = ((rest[a] - rest[b]).len() + (rest[c] - rest[d]).len()) * 0.5 / torso3;
         ratio[si] = (model / subject).clamp(0.75, 1.33);
     }
+    // shoulder and hip width: a narrower-looking body would otherwise be "explained" by turning it sideways
+    let mut width = [1.0f32; 2];
+    for (wi, &(a, b)) in [(5usize, 6usize), (11, 12)].iter().enumerate() {
+        let mut rel: Vec<f32> = frames
+            .iter()
+            .flatten()
+            .filter(|k| k[a][2] > 0.5 && k[b][2] > 0.5)
+            .filter_map(|k| {
+                let torso = (((k[5][0] + k[6][0]) - (k[11][0] + k[12][0])).powi(2) + ((k[5][1] + k[6][1]) - (k[11][1] + k[12][1])).powi(2)).sqrt() * 0.5;
+                (torso > 5.0).then(|| d2(k, a, b) / torso)
+            })
+            .collect();
+        if rel.len() >= 10 {
+            rel.sort_by(f32::total_cmp);
+            let subject = rel[(rel.len() as f32 * 0.95) as usize - 1];
+            width[wi] = ((rest[a] - rest[b]).len() / torso3 / subject).clamp(0.6, 1.6);
+        }
+    }
+    if std::env::var_os("CINE_DEBUG").is_some() {
+        eprintln!("  width correction shoulders {:.3} hips {:.3}", width[0], width[1]);
+    }
+    for k in frames.iter_mut().flatten() {
+        for (wi, (a, b)) in [(5usize, 6usize), (11, 12)].into_iter().enumerate() {
+            let m = [(k[a][0] + k[b][0]) * 0.5, (k[a][1] + k[b][1]) * 0.5];
+            // move each shoulder/hip and the whole limb hanging from it by the same offset
+            let chains: [(usize, [usize; 2]); 2] = if wi == 0 { [(5, [7, 9]), (6, [8, 10])] } else { [(11, [13, 15]), (12, [14, 16])] };
+            for (j, kids) in chains {
+                for c in 0..2 {
+                    let off = (k[j][c] - m[c]) * (width[wi] - 1.0);
+                    k[j][c] += off;
+                    for kid in kids {
+                        k[kid][c] += off;
+                    }
+                }
+            }
+        }
+    }
     if std::env::var_os("CINE_DEBUG").is_some() {
         eprintln!("  proportion correction thigh {:.3} shin {:.3} upper arm {:.3} forearm {:.3}", ratio[0], ratio[1], ratio[2], ratio[3]);
     }
@@ -412,6 +451,9 @@ pub fn fit(h: &Human, path: &str) -> Result<(Motion, FitReport), String> {
         }
         let jump = if lowest_img[i].is_finite() { ((ground - lowest_img[i]) / p[NP - 3]).max(0.0) } else { 0.0 };
         let jump = if jump > 0.015 { jump } else { 0.0 }; // ignore tracking noise
+        if std::env::var_os("CINE_DEBUG").is_some() && i % 40 == 0 {
+            eprintln!("  frame {i}: foot-lock shift ({:.2}, {:.2}) jump {jump:.2}", shift.x, shift.z);
+        }
         out.push(MFrame { rots: rig.local(p).into_iter().collect(), root: v3(shift.x, jump, shift.z) });
     }
     // keep the bone order identical across frames for slerp pairing

@@ -1,0 +1,7 @@
+/target
+/renders
+/reference
+/scenes/assets
+/scenes/dbg_*.json
+/scenes/portrait_key.json
+.DS_Store

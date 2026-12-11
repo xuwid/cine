@@ -1,0 +1,127 @@
+// cine: a tiny path-traced cinematic renderer for Sculta scenes, built for AI agents.
+mod anim;
+mod assets;
+mod bvh;
+mod material;
+mod math;
+mod mesh;
+mod human;
+mod physics;
+mod post;
+mod render;
+mod scene;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Instant;
+
+const USAGE: &str = "cine 0.1 - path-traced cinematic renderer for Sculta / glTF scenes
+
+USAGE:
+  cine render <scene.json> [--out DIR] [--frame N | --frames A..B] [--spp N] [--scale S] [--preview] [--no-video]
+  cine info   <scene.json>
+  cine fetch  hdri|texture <polyhaven-id[@1k|2k|4k]> [--assets DIR]
+
+  --preview   quick look: 1/2 resolution, 8 spp
+  --scale S   resolution multiplier (e.g. 0.5)
+Frames are written as PNG to DIR (default: renders/<scene>); multi-frame renders are joined into
+DIR/<scene>.mp4 when ffmpeg is installed.";
+
+fn arg_val<'a>(args: &'a [String], k: &str) -> Option<&'a str> {
+    args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).map(|s| s.as_str())
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let res = match args.first().map(|s| s.as_str()) {
+        Some("render") if args.len() >= 2 => cmd_render(&args[1], &args[2..]),
+        Some("info") if args.len() >= 2 => cmd_info(&args[1]),
+        Some("fetch") if args.len() >= 3 => {
+            let cache = PathBuf::from(arg_val(&args, "--assets").unwrap_or("assets"));
+            match args[1].as_str() {
+                "hdri" => assets::hdri(&args[2], &cache).map(|p| println!("{}", p.display())),
+                _ => assets::texture_set(&args[2], &cache).map(|(a, _, _)| println!("{}", a.parent().unwrap().display())),
+            }
+        }
+        _ => {
+            println!("{USAGE}");
+            return;
+        }
+    };
+    if let Err(e) = res {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn cmd_info(path: &str) -> Result<(), String> {
+    let sc = scene::load(path)?;
+    let tris: usize = sc.meshes.iter().map(|m| m.0.tri.len()).sum();
+    println!("objects: {}  meshes: {}  triangles: {}  materials: {}", sc.objects.len(), sc.meshes.len(), tris, sc.materials.len());
+    for o in &sc.objects {
+        let x = o.anim.at(0.0);
+        let t_end = sc.out.end as f32 / sc.out.fps;
+        let e = o.anim.at(t_end).point(o.center);
+        println!("  {:<16} mesh {:>2}  tris {:>7}  at ({:.2},{:.2},{:.2})  centre@end ({:.2},{:.2},{:.2}){}", o.name, o.mesh, sc.meshes[o.mesh].0.tri.len(), x.m[0][3], x.m[1][3], x.m[2][3], e.x, e.y, e.z, if o.anim.baked.is_some() { "  [physics]" } else { "" });
+    }
+    println!("frames {}..{} @ {} fps, {}x{}, {} spp", sc.out.start, sc.out.end, sc.out.fps, sc.out.width, sc.out.height, sc.out.spp);
+    Ok(())
+}
+
+fn cmd_render(path: &str, args: &[String]) -> Result<(), String> {
+    let t_load = Instant::now();
+    let mut sc = scene::load(path)?;
+    let stem = Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("scene").to_string();
+    let out_dir = PathBuf::from(arg_val(args, "--out").map(String::from).unwrap_or(format!("renders/{stem}")));
+    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let preview = args.iter().any(|a| a == "--preview");
+    let scale: f32 = arg_val(args, "--scale").and_then(|s| s.parse().ok()).unwrap_or(if preview { 0.5 } else { 1.0 });
+    let spp: u32 = arg_val(args, "--spp").and_then(|s| s.parse().ok()).unwrap_or(if preview { 8 } else { sc.out.spp });
+    let (mut a, mut b) = (sc.out.start, sc.out.end.max(sc.out.start));
+    if let Some(f) = arg_val(args, "--frame").and_then(|s| s.parse().ok()) {
+        a = f;
+        b = f;
+    }
+    if let Some((x, y)) = arg_val(args, "--frames").and_then(|s| s.split_once("..")) {
+        a = x.parse().map_err(|_| "bad --frames")?;
+        b = y.parse().map_err(|_| "bad --frames")?;
+    }
+    let (w, h) = (((sc.out.width as f32 * scale) as usize).max(16), ((sc.out.height as f32 * scale) as usize).max(16));
+    let tris: usize = sc.meshes.iter().map(|m| m.0.tri.len()).sum();
+    eprintln!("loaded {} objects / {} triangles in {:.1}s; rendering frames {a}..{b} at {w}x{h}, {spp} spp", sc.objects.len(), tris, t_load.elapsed().as_secs_f32());
+    for fno in a..=b {
+        let t0 = Instant::now();
+        let tc = (fno as f32 + 0.5 * sc.camera.shutter_deg / 360.0) / sc.out.fps; // mid-shutter
+        for (mid, hu) in &sc.humans {
+            // ponytail: deformation sampled once per frame (rigid motion blur only); per-subframe skinning if fast limbs look too crisp
+            let m = hu.pose(tc);
+            let b = bvh::Bvh::build(&m);
+            sc.meshes[*mid] = (m, b);
+        }
+        let fr = render::render_frame(&sc, fno, spp, w, h);
+        let hdr = if sc.out.denoise { post::denoise(&fr) } else { fr.color.clone() };
+        let rgb = post::finish(&hdr, &fr.depth, w, h, &sc.out, fno);
+        let file = out_dir.join(format!("frame_{fno:04}.png"));
+        image::save_buffer(&file, &rgb, w as u32, h as u32, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string())?;
+        eprintln!("  frame {fno} -> {} ({:.1}s)", file.display(), t0.elapsed().as_secs_f32());
+    }
+    if b > a && !args.iter().any(|x| x == "--no-video") {
+        let mp4 = out_dir.join(format!("{stem}.mp4"));
+        let ok = Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-framerate"])
+            .arg(sc.out.fps.to_string())
+            .args(["-start_number", &a.to_string(), "-i"])
+            .arg(out_dir.join("frame_%04d.png"))
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16"])
+            .arg(&mp4)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            eprintln!("video -> {}", mp4.display());
+        } else {
+            eprintln!("(ffmpeg not available or failed; frames kept as PNG)");
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,112 @@
+# Rusty octagonal stove / furnace prop. Metres, Z-up, front = -Y. ~1.06 m tall.
+steel = (0.34, 0.31, 0.28)
+plate = (0.36, 0.33, 0.30)
+rust  = (0.38, 0.24, 0.15)
+BZ0 = 0.30          # body bottom
+BZ1 = 0.92          # body top
+DZ  = 0.52          # door centre height
+RV  = 0.0075        # rivet radius
+
+# ---------- body: octagonal shell with chamfered top, window openings cut ----------
+body = box(0.8, 0.8, 0.62) | bevel(vertical, 0.12) | bevel(top_rim, 0.12) | shell(0.012, open_top=false)
+     | move(0, 0, (BZ0+BZ1)/2)
+     | cut(box(0.36, 0.1, 0.32) | move(0, -0.4, DZ))
+     | cut(box(0.1, 0.22, 0.2) | move(0.4, -0.06, 0.6))
+     | mat("rusted_steel", color=plate, metallic=0.55, roughness=0.78)
+
+# octagonal bands where walls meet floor and top chamfer
+_band = box(0.83, 0.83, 0.035) | bevel(vertical, 0.125) | cut(box(0.79, 0.79, 0.1) | bevel(vertical, 0.118))
+bands = _band | move(0, 0, BZ0 + 0.017) | add(_band | move(0, 0, BZ1 - 0.12)) | mat("edge_rust", color=rust, metallic=0.35, roughness=0.9)
+_top = box(0.6, 0.6, 0.018) | bevel(vertical, 0.09) | cut(box(0.55, 0.55, 0.1) | bevel(vertical, 0.083))
+topring = _top | move(0, 0, BZ1 + 0.004) | mat("steel", color=steel, metallic=0.6, roughness=0.75)
+toprivets = sphere(RV, at=[(-0.2+i*0.08, -0.287, BZ1+0.014) for i in range(6)]) | add(sphere(RV, at=[(-0.2+i*0.08, 0.287, BZ1+0.014) for i in range(6)]))
+          | add(sphere(RV, at=[(0.287, -0.2+i*0.08, BZ1+0.014) for i in range(6)])) | add(sphere(RV, at=[(-0.287, -0.2+i*0.08, BZ1+0.014) for i in range(6)]))
+          | mat("edge_rust", color=rust, metallic=0.35, roughness=0.9)
+# vertical corner straps on the 8 vertical edges
+straps = box(0.022, 0.022, 0.5, at=[(0.405,-0.283,0.56), (0.405,0.283,0.56), (-0.405,-0.283,0.56), (-0.405,0.283,0.56),
+                                     (0.283,-0.405,0.56), (-0.283,-0.405,0.56), (0.283,0.405,0.56), (-0.283,0.405,0.56)])
+       | mat("steel", color=steel, metallic=0.6, roughness=0.75)
+
+# ---------- front door: frame, bezel, glass, bolts, hinges ----------
+frame = box(0.46, 0.016, 0.42) | cut(box(0.36, 0.1, 0.32)) | move(0, -0.41, DZ) | mat("steel", color=steel, metallic=0.6, roughness=0.75)
+bezel = box(0.40, 0.012, 0.36) | cut(box(0.34, 0.1, 0.30)) | move(0, -0.423, DZ) | mat("edge_rust", color=rust, metallic=0.35, roughness=0.9)
+glass = box(0.37, 0.005, 0.33) | move(0, -0.413, DZ) | mat("sooty_glass", color=(0.35,0.37,0.34,0.35), roughness=0.08, transmission=0.85, alpha=0.35, double_sided=true)
+# bolts around door frame (top/bottom rows, side columns) + bezel corner bolts
+doorbolts = sphere(RV, at=[(-0.2+i*0.08, -0.419, DZ+0.19) for i in range(6)])
+          | add(sphere(RV, at=[(-0.2+i*0.08, -0.419, DZ-0.19) for i in range(6)]))
+          | add(sphere(RV, at=[(0.21, -0.419, DZ-0.12+i*0.08) for i in range(4)]))
+          | add(sphere(RV, at=[(-0.21, -0.419, DZ-0.12+i*0.08) for i in range(4)]))
+          | add(cyl(0.009, 0.008, axis=y, at=[(0.185,-0.43,DZ+0.165), (-0.185,-0.43,DZ+0.165), (0.185,-0.43,DZ-0.165), (-0.185,-0.43,DZ-0.165)]))
+          | mat("edge_rust", color=rust, metallic=0.35, roughness=0.9)
+hinges = cyl(0.012, 0.055, at=[(-0.245,-0.418,DZ+0.12), (-0.245,-0.418,DZ-0.12)])
+       | add(box(0.045, 0.008, 0.05, at=[(-0.262,-0.41,DZ+0.12), (-0.262,-0.41,DZ-0.12)]))
+       | add(cyl(0.004, 0.075, at=[(-0.245,-0.418,DZ+0.12), (-0.245,-0.418,DZ-0.12)]))
+       | mat("steel", color=steel, metallic=0.6, roughness=0.75)
+
+# ---------- side window (right face) ----------
+sideframe = box(0.016, 0.28, 0.26) | cut(box(0.1, 0.22, 0.2)) | move(0.41, -0.06, 0.6) | mat("steel", color=steel, metallic=0.6, roughness=0.75)
+sideglass = box(0.005, 0.23, 0.21) | move(0.403, -0.06, 0.6) | mat("sooty_glass", color=(0.35,0.37,0.34,0.35), roughness=0.08, transmission=0.85, alpha=0.35, double_sided=true)
+sidebolts = sphere(RV, at=[(0.419, -0.18+i*0.08, 0.715) for i in range(4)]) | add(sphere(RV, at=[(0.419, -0.18+i*0.08, 0.485) for i in range(4)]))
+          | mat("edge_rust", color=rust, metallic=0.35, roughness=0.9)
+
+# ---------- rivet rows along the bands on the four main faces ----------
+rivets = sphere(RV, at=[(-0.24+i*0.08, 0.418, BZ0+0.017) for i in range(7)])
+       | add(sphere(RV, at=[(0.418, -0.24+i*0.08, BZ0+0.017) for i in range(7)]))
+       | add(sphere(RV, at=[(-0.418, -0.24+i*0.08, BZ0+0.017) for i in range(7)]))
+       | add(sphere(RV, at=[(-0.24+i*0.08, 0.418, BZ1-0.12) for i in range(7)]))
+       | add(sphere(RV, at=[(-0.24+i*0.08, -0.418, BZ1-0.12) for i in range(7)]))
+       | add(sphere(RV, at=[(0.418, -0.24+i*0.08, BZ1-0.12) for i in range(7)]))
+       | add(sphere(RV, at=[(-0.418, -0.24+i*0.08, BZ1-0.12) for i in range(7)]))
+       | mat("edge_rust", color=rust, metallic=0.35, roughness=0.9)
+
+# ---------- flue: collar pipe, flange, flange bolts ----------
+flue   = pipe(0.085, 0.074, 0.14) | move(0, 0, BZ1 + 0.07) | add(pipe(0.09, 0.074, 0.012) | move(0, 0, BZ1 + 0.134)) | mat("steel", color=steel, metallic=0.6, roughness=0.75)
+flange = pipe(0.13, 0.085, 0.016) | move(0, 0, BZ1 + 0.008) | mat("edge_rust", color=rust, metallic=0.35, roughness=0.9)
+flangebolts = cyl(0.009, 0.01) | move(0, 0, BZ1 + 0.021) | radial(10, r=0.108) | mat("steel", color=steel, metallic=0.6, roughness=0.75)
+
+# ---------- interior seen through glass: ash ring + firebrick back block ----------
+ashring  = torus(0.13, 0.006) | scale(1, 0.75, 1) | move(0, -0.05, BZ0 + 0.02) | mat("edge_rust", color=rust, metallic=0.35, roughness=0.9)
+firebrick = box(0.24, 0.05, 0.12) | move(0, 0.3, 0.74) | mat("firebrick", color=(0.37,0.32,0.27), roughness=1.0)
+
+# ---------- legs: square tube, top plate, gussets, bolted feet ----------
+_LP = [(0.29,-0.29,0), (-0.29,-0.29,0), (0.29,0.29,0), (-0.29,0.29,0)]
+legs  = box(0.055, 0.055, 0.30, at=[(0.29,-0.29,0.15), (-0.29,-0.29,0.15), (0.29,0.29,0.15), (-0.29,0.29,0.15)]) | mat("steel", color=steel, metallic=0.6, roughness=0.75)
+_gx = extrude2d([(0,0), (0.08,0), (0,-0.08)], -0.004, 0.004) | rot(90, 0, 0)
+gussets = (_gx | rot(0,0,0) | move(0.3175, 0.2900, 0.30))
+        | add(_gx | rot(0,0,90) | move(0.2900, 0.3175, 0.30))
+        | add(_gx | rot(0,0,0) | move(0.3175, -0.2900, 0.30))
+        | add(_gx | rot(0,0,-90) | move(0.2900, -0.3175, 0.30))
+        | add(_gx | rot(0,0,180) | move(-0.3175, 0.2900, 0.30))
+        | add(_gx | rot(0,0,90) | move(-0.2900, 0.3175, 0.30))
+        | add(_gx | rot(0,0,180) | move(-0.3175, -0.2900, 0.30))
+        | add(_gx | rot(0,0,-90) | move(-0.2900, -0.3175, 0.30))
+        | mat("steel", color=steel, metallic=0.6, roughness=0.75)
+feet  = box(0.11, 0.11, 0.012, at=[(0.29,-0.29,0.006), (-0.29,-0.29,0.006), (0.29,0.29,0.006), (-0.29,0.29,0.006)]) | mat("edge_rust", color=rust, metallic=0.35, roughness=0.9)
+footbolts = cyl(0.007, 0.01, at=[(0.250,0.250,0.016), (0.250,0.330,0.016), (0.330,0.250,0.016), (0.330,0.330,0.016), (0.250,-0.330,0.016), (0.250,-0.250,0.016), (0.330,-0.330,0.016), (0.330,-0.250,0.016), (-0.330,0.250,0.016), (-0.330,0.330,0.016), (-0.250,0.250,0.016), (-0.250,0.330,0.016), (-0.330,-0.330,0.016), (-0.330,-0.250,0.016), (-0.250,-0.330,0.016), (-0.250,-0.250,0.016)]) | mat("steel", color=steel, metallic=0.6, roughness=0.75)
+legcaps = box(0.09, 0.09, 0.012, at=[(0.29,-0.29,0.294), (-0.29,-0.29,0.294), (0.29,0.29,0.294), (-0.29,0.29,0.294)]) | mat("steel", color=steel, metallic=0.6, roughness=0.75)
+
+# ---------- final proportions: narrower footprint like the reference ----------
+body = body | scale(0.85, 0.85, 1)
+bands = bands | scale(0.85, 0.85, 1)
+topring = topring | scale(0.85, 0.85, 1)
+toprivets = toprivets | scale(0.85, 0.85, 1)
+straps = straps | scale(0.85, 0.85, 1)
+frame = frame | scale(0.85, 0.85, 1)
+bezel = bezel | scale(0.85, 0.85, 1)
+glass = glass | scale(0.85, 0.85, 1)
+doorbolts = doorbolts | scale(0.85, 0.85, 1)
+hinges = hinges | scale(0.85, 0.85, 1)
+sideframe = sideframe | scale(0.85, 0.85, 1)
+sideglass = sideglass | scale(0.85, 0.85, 1)
+sidebolts = sidebolts | scale(0.85, 0.85, 1)
+rivets = rivets | scale(0.85, 0.85, 1)
+flue = flue | scale(0.85, 0.85, 1)
+flange = flange | scale(0.85, 0.85, 1)
+flangebolts = flangebolts | scale(0.85, 0.85, 1)
+ashring = ashring | scale(0.85, 0.85, 1)
+firebrick = firebrick | scale(0.85, 0.85, 1)
+legs = legs | scale(0.85, 0.85, 1)
+gussets = gussets | scale(0.85, 0.85, 1)
+feet = feet | scale(0.85, 0.85, 1)
+footbolts = footbolts | scale(0.85, 0.85, 1)
+legcaps = legcaps | scale(0.85, 0.85, 1)

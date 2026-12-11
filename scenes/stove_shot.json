@@ -1,0 +1,315 @@
+{
+ "assets": "assets",
+ "output": {
+  "width": 960,
+  "height": 540,
+  "fps": 24,
+  "start": 0,
+  "end": 95,
+  "spp": 48,
+  "max_bounces": 6,
+  "exposure": 0.3,
+  "letterbox": 2.39,
+  "bloom": 0.04,
+  "vignette": 0.3,
+  "grain": 0.015,
+  "fog": 0.035,
+  "fog_color": [
+   0.62,
+   0.58,
+   0.52
+  ],
+  "fog_strength": 0.45
+ },
+ "world": {
+  "hdri": "polyhaven:abandoned_workshop_02",
+  "strength": 0.9,
+  "rotation": 140
+ },
+ "materials": {
+  "rust_plate": {
+   "texture": "polyhaven:rusty_metal_02",
+   "scale": 0.55,
+   "metallic": 0.45,
+   "variation": {
+    "color": [
+     0.09,
+     0.075,
+     0.06
+    ],
+    "amount": 0.45,
+    "scale": 3.5,
+    "roughness": 0.95
+   },
+   "tint": [
+    0.62,
+    0.56,
+    0.5
+   ]
+  },
+  "rust_heavy": {
+   "texture": "polyhaven:rust_coarse_01",
+   "scale": 0.35,
+   "metallic": 0.15,
+   "tint": [
+    0.7,
+    0.6,
+    0.52
+   ]
+  },
+  "steel_dark": {
+   "texture": "polyhaven:rusty_metal_02",
+   "scale": 0.4,
+   "metallic": 0.7,
+   "tint": [
+    0.55,
+    0.55,
+    0.55
+   ]
+  },
+  "glass": {
+   "base_color": [
+    0.94,
+    0.92,
+    0.88
+   ],
+   "transmission": 1.0,
+   "roughness": 0.0,
+   "ior": 1.5
+  },
+  "floor": {
+   "texture": "polyhaven:concrete_floor_worn_001",
+   "scale": 2.5,
+   "tint": [
+    1.25,
+    1.2,
+    1.15
+   ],
+   "variation": {
+    "color": [
+     0.08,
+     0.07,
+     0.06
+    ],
+    "amount": 0.3,
+    "scale": 0.6,
+    "roughness": 0.95
+   }
+  },
+  "crate": {
+   "texture": "polyhaven:brown_planks_05",
+   "scale": 0.45,
+   "tint": [
+    0.62,
+    0.48,
+    0.36
+   ]
+  },
+  "fire": {
+   "base_color": [
+    0,
+    0,
+    0
+   ],
+   "emission": [
+    1.0,
+    0.42,
+    0.12
+   ],
+   "emission_strength": 8
+  },
+  "wall": {
+   "texture": "polyhaven:concrete_wall_008",
+   "scale": 2.0,
+   "tint": [
+    0.9,
+    0.88,
+    0.85
+   ]
+  }
+ },
+ "objects": [
+  {
+   "name": "floor",
+   "shape": "plane",
+   "size": [
+    80,
+    80
+   ],
+   "material": "floor"
+  },
+  {
+   "name": "stove",
+   "sculta": "models/stove.sculta",
+   "materials": {
+    "rusted_steel": "rust_plate",
+    "edge_rust": "rust_heavy",
+    "steel": "steel_dark",
+    "sooty_glass": "glass"
+   },
+   "body": {
+    "type": "static"
+   }
+  },
+  {
+   "name": "fire",
+   "shape": "sphere",
+   "radius": 0.09,
+   "position": [
+    0,
+    0.36,
+    0
+   ],
+   "scale": [
+    1.4,
+    0.55,
+    1.2
+   ],
+   "material": "fire"
+  },
+  {
+   "name": "crate1",
+   "shape": "box",
+   "size": [
+    0.42,
+    0.42,
+    0.42
+   ],
+   "material": "crate",
+   "position": [
+    -0.72,
+    1.9,
+    0.62
+   ],
+   "rotation": [
+    8,
+    25,
+    6
+   ],
+   "body": {
+    "mass": 8,
+    "restitution": 0.15,
+    "friction": 0.7,
+    "spin": [
+     0.8,
+     0,
+     1.2
+    ]
+   }
+  },
+  {
+   "name": "crate2",
+   "shape": "box",
+   "size": [
+    0.34,
+    0.3,
+    0.34
+   ],
+   "material": "crate",
+   "position": [
+    0.78,
+    2.3,
+    0.7
+   ],
+   "rotation": [
+    -15,
+    10,
+    20
+   ],
+   "body": {
+    "mass": 5,
+    "restitution": 0.15,
+    "friction": 0.7
+   }
+  },
+  {
+   "name": "crate3",
+   "shape": "box",
+   "size": [
+    0.3,
+    0.3,
+    0.3
+   ],
+   "material": "crate",
+   "position": [
+    -0.66,
+    2.9,
+    0.6
+   ],
+   "rotation": [
+    20,
+    -15,
+    10
+   ],
+   "body": {
+    "mass": 4,
+    "restitution": 0.15,
+    "friction": 0.7
+   }
+  }
+ ],
+ "lights": [
+  {
+   "type": "point",
+   "position": [
+    0,
+    0.5,
+    0
+   ],
+   "radius": 0.07,
+   "color": [
+    1.0,
+    0.55,
+    0.25
+   ],
+   "power": 22
+  }
+ ],
+ "physics": {
+  "gravity": [
+   0,
+   -9.81,
+   0
+  ],
+  "ground": 0.0,
+  "hz": 240
+ },
+ "camera": {
+  "lens": 35,
+  "fstop": 2.8,
+  "focus": "stove",
+  "handheld": 0.12,
+  "shutter": 180,
+  "keys": [
+   {
+    "t": 0.0,
+    "position": [
+     2.4,
+     1.15,
+     3.3
+    ],
+    "target": [
+     0,
+     0.62,
+     0
+    ],
+    "lens": 32,
+    "ease": "in_out"
+   },
+   {
+    "t": 4.0,
+    "position": [
+     1.05,
+     0.8,
+     1.75
+    ],
+    "target": [
+     0,
+     0.55,
+     0
+    ],
+    "lens": 40
+   }
+  ]
+ }
+}

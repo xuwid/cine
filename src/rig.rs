@@ -45,6 +45,8 @@ const FOOT_R: (&str, &str, &str, &[&str]) = ("foot.R", "foot.R", "", &["foot", "
 /// Split a bone name into (side, base): "mixamorig:LeftForeArm" -> (L, "forearm"), "Bip01 R Calf" -> (R, "calf").
 fn side_base(name: &str) -> (char, String) {
     let n = name.rsplit(':').next().unwrap_or(name).to_lowercase();
+    // VRoid exports prefix humanoid joints with J_Bip and use C for the centre.
+    let n = n.strip_prefix("j_bip_").map(|bone| bone.strip_prefix("c_").unwrap_or(bone)).unwrap_or(&n);
     let toks: Vec<&str> = n.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).collect();
     let mut side = ' ';
     let mut base = String::new();
@@ -336,5 +338,44 @@ impl Pose for Rigged {
         m.pos.iter_mut().for_each(|p| *p = *p + shift);
         m.refresh_frame();
         m
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_vroid_joint_names_from_skinned_gltf() {
+        let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/vroid-joints.gltf");
+        let (_, _, rig) = crate::mesh::load_gltf_rig(fixture, &[]).unwrap();
+        let rig = rig.expect("fixture must import as a skinned mesh");
+        let roles = resolve(&rig);
+        for (role, name) in [
+            ("hips", "J_Bip_C_Hips"),
+            ("spine", "J_Bip_C_Spine"),
+            ("chest", "J_Bip_C_Chest"),
+            ("neck", "J_Bip_C_Neck"),
+            ("head", "J_Bip_C_Head"),
+            ("upperarm.L", "J_Bip_L_UpperArm"),
+            ("forearm.L", "J_Bip_L_LowerArm"),
+            ("hand.L", "J_Bip_L_Hand"),
+            ("thigh.R", "J_Bip_R_UpperLeg"),
+            ("calf.R", "J_Bip_R_LowerLeg"),
+            ("foot.R", "J_Bip_R_Foot"),
+        ] {
+            let node = roles.get(role).unwrap_or_else(|| panic!("unmapped role: {role}"));
+            assert_eq!(rig.names[*node], name, "{role}");
+        }
+
+        let details = detail_roles(&rig);
+        assert!(details.iter().any(|(index, source)| rig.names[*index] == "J_Bip_L_Index1" && source == "finger2-1.L"));
+    }
+
+    #[test]
+    fn preserves_existing_joint_name_conventions() {
+        assert_eq!(side_base("mixamorig:LeftForeArm"), ('L', "forearm".to_string()));
+        assert_eq!(side_base("Bip01 R Calf"), ('R', "calf".to_string()));
+        assert_eq!(side_base("upperarm_l"), ('L', "upperarm".to_string()));
     }
 }

@@ -108,7 +108,7 @@ Give a skinned glTF model a `dance` and cine retargets the motion onto its own s
 ```json
 {"name": "eric", "model": "models/eric/scene.gltf", "scale": [0.01, 0.01, 0.01], "dance": "mocap:clips/hiphop.pose.json"}
 ```
-Bones are matched by name (Unreal, Mixamo and 3ds Max Biped naming all work). Each limb is aimed where the performer's limb
+Bones are matched by name (Unreal, Mixamo, 3ds Max Biped, and VRoid-style `J_Bip_…` names in skinned glTF models). Each limb is aimed where the performer's limb
 points, the character keeps its own bone lengths, root travel is scaled to its leg length, and the feet are planted on the floor.
 Fingers, eyes, eyelids and the jaw are mapped too (so the character blinks and its hands follow the video), and twist bones
 share the forearm and shin turn so the skin doesn't pinch.

@@ -1,0 +1,33 @@
+{
+  "asset": {"version": "2.0", "generator": "cine synthetic VRoid joint-name test"},
+  "scene": 0,
+  "scenes": [{"nodes": [0, 1]}],
+  "nodes": [
+    {"name": "Fixture mesh", "mesh": 0, "skin": 0},
+    {"name": "J_Bip_C_Hips", "children": [2, 9]},
+    {"name": "J_Bip_C_Spine", "children": [3]},
+    {"name": "J_Bip_C_Chest", "children": [4, 6]},
+    {"name": "J_Bip_C_Neck", "children": [5]},
+    {"name": "J_Bip_C_Head"},
+    {"name": "J_Bip_L_UpperArm", "children": [7]},
+    {"name": "J_Bip_L_LowerArm", "children": [8]},
+    {"name": "J_Bip_L_Hand", "children": [12]},
+    {"name": "J_Bip_R_UpperLeg", "children": [10]},
+    {"name": "J_Bip_R_LowerLeg", "children": [11]},
+    {"name": "J_Bip_R_Foot"},
+    {"name": "J_Bip_L_Index1"}
+  ],
+  "skins": [{"joints": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], "skeleton": 1}],
+  "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2}}]}],
+  "buffers": [{"byteLength": 96, "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAUAAAAJAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAA"}],
+  "bufferViews": [
+    {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+    {"buffer": 0, "byteOffset": 36, "byteLength": 12},
+    {"buffer": 0, "byteOffset": 48, "byteLength": 48}
+  ],
+  "accessors": [
+    {"bufferView": 0, "componentType": 5126, "type": "VEC3", "count": 3, "min": [0, 0, 0], "max": [1, 1, 0]},
+    {"bufferView": 1, "componentType": 5121, "type": "VEC4", "count": 3},
+    {"bufferView": 2, "componentType": 5126, "type": "VEC4", "count": 3}
+  ]
+}

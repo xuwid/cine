@@ -33,7 +33,7 @@ On macOS, if the first run is blocked as "unidentified developer": `xattr -d com
 git clone https://github.com/xuwid/cine && cd cine
 cargo build --release
 cd scenes
-../target/release/cine render bhangra.json --frame 100 --preview   # one quick frame, half res, 8 samples
+../target/release/cine render bhangra.json --frame 100 --preview   # one quick frame, half res, 8 samples, at most 2 bounces
 ../target/release/cine render bhangra.json                         # full shot -> renders/bhangra/*.png + bhangra.mp4
 ```
 - You need Rust stable. `ffmpeg` is optional and only used to make the MP4. `curl` downloads assets.

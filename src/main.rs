@@ -29,7 +29,7 @@ USAGE:
   cine mocap-check <clip.json> [--base DIR] [--truth bhangra]   fit report (+ error vs a known dance)
   cine mcp    run as an MCP server on stdio (for AI agents)
 
-  --preview   quick look: 1/2 resolution, 8 spp
+  --preview   quick look: 1/2 resolution, 8 spp, at most 2 bounces
   --scale S   resolution multiplier (e.g. 0.5)
 Frames are written as PNG to DIR (default: renders/<scene>); multi-frame renders are joined into
 DIR/<scene>.mp4 when ffmpeg is installed.";
@@ -81,15 +81,46 @@ pub fn info_text(path: &str) -> Result<String, String> {
     Ok(out)
 }
 
+// Apply the quick-look defaults without overriding explicit sampling/scale options.
+fn render_settings(args: &[String], scene_spp: u32, scene_bounces: u32) -> (f32, u32, u32) {
+    let preview = args.iter().any(|a| a == "--preview");
+    let scale = arg_val(args, "--scale").and_then(|s| s.parse().ok()).unwrap_or(if preview { 0.5 } else { 1.0 });
+    let spp = arg_val(args, "--spp").and_then(|s| s.parse().ok()).unwrap_or(if preview { 8 } else { scene_spp });
+    let bounces = if preview { scene_bounces.min(2) } else { scene_bounces };
+    (scale, spp, bounces)
+}
+
+#[cfg(test)]
+mod render_settings_tests {
+    use super::render_settings;
+
+    #[test]
+    fn keeps_scene_quality_without_preview() {
+        assert_eq!(render_settings(&[], 48, 6), (1.0, 48, 6));
+    }
+
+    #[test]
+    fn preview_limits_bounces_without_raising_a_lower_limit() {
+        let args = ["--preview".to_string()];
+        assert_eq!(render_settings(&args, 48, 6), (0.5, 8, 2));
+        assert_eq!(render_settings(&args, 48, 1), (0.5, 8, 1));
+    }
+
+    #[test]
+    fn preview_respects_explicit_sampling_and_scale() {
+        let args = ["--preview", "--spp", "4", "--scale", "0.75"].map(str::to_string);
+        assert_eq!(render_settings(&args, 48, 6), (0.75, 4, 2));
+    }
+}
+
 pub fn cmd_render(path: &str, args: &[String]) -> Result<PathBuf, String> {
     let t_load = Instant::now();
     let mut sc = scene::load(path)?;
     let stem = Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("scene").to_string();
     let out_dir = PathBuf::from(arg_val(args, "--out").map(String::from).unwrap_or(format!("renders/{stem}")));
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-    let preview = args.iter().any(|a| a == "--preview");
-    let scale: f32 = arg_val(args, "--scale").and_then(|s| s.parse().ok()).unwrap_or(if preview { 0.5 } else { 1.0 });
-    let spp: u32 = arg_val(args, "--spp").and_then(|s| s.parse().ok()).unwrap_or(if preview { 8 } else { sc.out.spp });
+    let (scale, spp, max_bounces) = render_settings(args, sc.out.spp, sc.out.max_bounces);
+    sc.out.max_bounces = max_bounces;
     let (mut a, mut b) = (sc.out.start, sc.out.end.max(sc.out.start));
     if let Some(f) = arg_val(args, "--frame").and_then(|s| s.parse().ok()) {
         a = f;

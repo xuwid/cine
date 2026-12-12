@@ -66,6 +66,22 @@ cine mcp                                  # MCP server for AI agents (stdio)
 ```
 See `scenes/import_showcase.json` for a full example.
 
+## Try a Poly Haven lighting setup
+
+Copy one line into the top-level `world` of a scene. Each one fetches the
+listed CC0 HDRI on first use and reuses the cache on subsequent renders.
+These use the 1K HDR versions so you can try them before selecting a larger size.
+
+| Setup | Scene JSON (`world` value) | What to expect |
+| --- | --- | --- |
+| [Small photo studio](https://polyhaven.com/a/studio_small_01) | `{"hdri":"polyhaven:studio_small_01@1k","strength":1,"rotation":0}` | Defined reflections for checking a glossy product material. |
+| [Cobblestone street at night](https://polyhaven.com/a/cobblestone_street_night) | `{"hdri":"polyhaven:cobblestone_street_night@1k","strength":1,"rotation":0}` | Directional street lights against a dark environment. |
+| [Snowy forest path](https://polyhaven.com/a/snowy_forest_path_01) | `{"hdri":"polyhaven:snowy_forest_path_01@1k","strength":1,"rotation":0}` | Soft natural light for an outdoor scene. |
+
+Rotate the environment with `rotation` in degrees and adjust the lighting with
+`strength`. An HDRI is lighting and background, not scene geometry. To see the
+HDRI on its own, omit the optional `world.sun` from the scene.
+
 ## Volumetric light (god rays)
 `"output": {"volume": {"density": 0.05, "anisotropy": 0.6, "steps": 8, "distance": 16}}` fills the set with haze that
 scatters sunlight. It uses single scattering with a Henyey–Greenstein phase function: each camera ray is marched in

@@ -125,6 +125,7 @@ For Claude Desktop or other clients, add a server with `"command": "/path/to/cin
 
 ## Scene format
 Every key is optional. Positions are in metres, Y is up, and angles are in degrees. Colours are sRGB in 0–1.
+See the [scene JSON reference](docs/scene-json.md) for all keys, defaults, and a short offline example.
 
 ```jsonc
 {
